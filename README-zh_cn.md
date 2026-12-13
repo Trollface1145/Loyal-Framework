@@ -1,6 +1,6 @@
 # Loyal Web Framework
 
-[English](README.md) | [简体中文](README_zh.md)
+[English](README.md)
 
 > "Take it a little lighter." （放轻松一点。）
 

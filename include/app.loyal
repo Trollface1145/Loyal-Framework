@@ -1,0 +1,104 @@
+﻿.web.loyal
+servers:8000
+
+web get:"/"
+    std::cout << "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Loyal OJ</title>";
+    std::cout << "<style>body{font-family:sans-serif;background:#f4f5f7;margin:0;padding:20px;} .container{max-width:800px;margin:0 auto;background:#fff;padding:30px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,0.05);} table{width:100%;border-collapse:collapse;margin-top:20px;} th,td{padding:12px;text-align:left;border-bottom:1px solid #eee;} th{background:#fafafa;color:#555;} a{color:#007bff;text-decoration:none;} a:hover{text-decoration:underline;}</style></head><body>";
+    std::cout << "<div class='container'>";
+    std::cout << "<h2 style='margin-top:0;color:#333;'>Loyal OJ - 题目列表</h2>";
+    std::cout << "<table><tr><th>状态</th><th>题目编号</th><th>题目名称</th><th>难度</th></tr>";
+    
+    // 题目 1
+    std::cout << "<tr><td style='color:green;'>通过</td><td>1001</td><td><a href='/problem?id=1001'>A + B Problem</a></td><td style='color:green;'>简单</td></tr>";
+    // 题目 2
+    std::cout << "<tr><td></td><td>1002</td><td><a href='/problem?id=1002'>A * B Problem</a></td><td style='color:orange;'>中等</td></tr>";
+    std::cout << "</table>";
+    std::cout << "</div></body></html>";
+end.get
+
+web get:"/problem"
+    // 👈 核心：手动解析 URL 里的 ?id=xxx
+    std::string qid = "1001"; // 默认
+    size_t id_pos = loyal_ctx.url.find("?id=");
+    if (id_pos != std::string::npos) {
+        qid = loyal_ctx.url.substr(id_pos + 4);
+    }
+    
+    std::string title = "";
+    std::string desc = "";
+    std::string input_fmt = "";
+    std::string expect_val = "";
+    std::string input_val = "";
+    
+    if (qid == "1002") {
+        title = "1002. A * B Problem";
+        desc = "输入两个整数，输出它们的乘积。";
+        input_fmt = "1 2";
+        expect_val = "2";
+        input_val = "1 2";
+    } else {
+        title = "1001. A + B Problem";
+        desc = "输入两个整数，输出它们的和。";
+        input_fmt = "1 2";
+        expect_val = "3";
+        input_val = "1 2";
+    }
+    
+    std::cout << "<!DOCTYPE html><html><head><meta charset='utf-8'><title>" << title << "</title>";
+    std::cout << "<style>body{font-family:sans-serif;background:#f4f5f7;margin:0;padding:20px;} .container{max-width:800px;margin:0 auto;background:#fff;padding:30px;border-radius:8px;} .header{border-bottom:1px solid #eee;padding-bottom:10px;margin-bottom:20px;} textarea{width:100%;height:200px;font-family:monospace;padding:10px;border:1px solid #ccc;border-radius:4px;resize:vertical;} button{background:#007bff;color:#fff;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;font-size:16px;} button:hover{background:#0056b3;}</style></head><body>";
+    std::cout << "<div class='container'>";
+    std::cout << "<a href='/' style='color:#007bff;text-decoration:none;'>&lt; 返回列表</a>";
+    std::cout << "<div class='header'><h2>" << title << "</h2><p style='color:#555;'>" << desc << "</p></div>";
+    
+    std::cout << "<form id='submitForm'>";
+    std::cout << "<input type='hidden' id='qid' value='" << qid << "'>";
+    std::cout << "<input type='hidden' id='input_data' value='" << input_val << "'>";
+    std::cout << "<input type='hidden' id='expected' value='" << expect_val << "'>";
+    std::cout << "<p><strong>代码编辑器 (C++)：</strong></p>";
+    
+    // 给 textarea 填入默认 A+B 代码，注意转义 HTML 实体
+    std::cout << "<textarea id='code'>#include &lt;iostream&gt;\nint main() { int a, b; std::cin &gt;&gt; a &gt;&gt; b; std::cout &lt;&lt; a + b; return 0; }</textarea><br><br>";
+    
+    std::cout << "<button type='button' onclick='submitCode()'>提交评测</button>";
+    std::cout << "</form>";
+    
+    std::cout << "<script>";
+    std::cout << "function submitCode() {";
+    std::cout << "  const code = document.getElementById('code').value;";
+    std::cout << "  const input = document.getElementById('input_data').value;";
+    std::cout << "  const exp = document.getElementById('expected').value;";
+    std::cout << "  const params = new URLSearchParams();";
+    std::cout << "  params.append('code', code);";
+    std::cout << "  params.append('input_data', input);";
+    std::cout << "  params.append('expected', exp);";
+    
+    std::cout << "  fetch('/submit', { method: 'POST', body: params })";
+    std::cout << "    .then(res => res.text())";
+    std::cout << "    .then(html => { document.open(); document.write(html); document.close(); });";
+    std::cout << "}";
+    std::cout << "</script>";
+    std::cout << "</div></body></html>";
+end.get
+
+web post:"/submit"
+    std::string code = loyal_ctx.form_data["code"];
+    std::string input_data = loyal_ctx.form_data["input_data"];
+    std::string expected = loyal_ctx.form_data["expected"];
+    
+    std::string result = judge_code(code, input_data, expected);
+    
+    std::cout << "<!DOCTYPE html><html><head><meta charset='utf-8'><title>评测结果</title>";
+    std::cout << "<style>body{font-family:sans-serif;background:#f4f5f7;padding:20px;} .container{max-width:800px;margin:0 auto;background:#fff;padding:30px;border-radius:8px;} .result-box{padding:20px;border-radius:4px;margin-bottom:20px;font-weight:bold;font-size:24px;} .ac{background:#e6f4ea;color:#1e8e3e;border:1px solid #1e8e3e;} .fail{background:#fce8e6;color:#d93025;border:1px solid #d93025;} pre{background:#f8f9fa;padding:15px;border-radius:4px;border:1px solid #eee;overflow-x:auto;}</style></head><body>";
+    std::cout << "<div class='container'>";
+    
+    if (result == "Accepted (AC)") {
+        std::cout << "<div class='result-box ac'>Accepted</div>";
+    } else {
+        std::cout << "<div class='result-box fail'>" << result << "</div>";
+    }
+    
+    std::cout << "<h3>你的提交代码：</h3>";
+    std::cout << "<pre>" << code << "</pre>";
+    std::cout << "<a href='/' style='color:#007bff;text-decoration:none;'>返回题目列表</a>";
+    std::cout << "</div></body></html>";
+end.get

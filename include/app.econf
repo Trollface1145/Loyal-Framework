@@ -1,0 +1,9 @@
+{
+    (version="1.0.0")
+    (author="Trollface1145")
+
+    (field[type=bool]:'debugger'=true)
+    (field[type=bool]:'debugger_info'=true)
+    (field[type=int]:'port'=8000)
+    (field[type=bool]:'activity'=true)
+}

@@ -1,5 +1,7 @@
 # Loyal Web Framework
 
+[简体中文](README_zh.md)
+
 > "Take it a little lighter."
 
 Loyal is a pure native, high-performance web framework built entirely from scratch in C++17. 

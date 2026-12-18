@@ -9,8 +9,8 @@ Unlike traditional web frameworks that rely on scripting engines or heavy runtim
 
 ## ⚠️ SECURITY WARNING
 
-**Loyal executes arbitrary C++ code on your machine.** 
-This means any `.loyal` file has the potential to perform system-level operations. NEVER run untrusted `.loyal` files. Ensure you are in a safe environment when using the sandbox execution features.
+**Loyal can be debugged on your computer (including some dangerous debug commands) and run C++ code!!!**
+Loyal can execute arbitrary C++ code on your device. When using Loyal Post Command for debugging, please pay attention to your environment's safety.
 
 ## Why Loyal?
 

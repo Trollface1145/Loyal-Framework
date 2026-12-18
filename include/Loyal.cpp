@@ -1,25 +1,32 @@
 ﻿#define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
+#include <windows.h>
 #include <iostream>
 #include <string>
 #include <vector>
+#include <filesystem>
+#include <fstream>
+#include <cstdlib>
 #include "loyal_parser.hpp"
 #include "loyal_http.hpp"
 
 void print_usage()
 {
     std::cout << "====================================\n";
-    std::cout << "  Loyal Web Framework v2.0\n";
+    std::cout << "  Loyal Version: 1.8.014 Build 00 261216 Alpha\n";
     std::cout << "====================================\n";
     std::cout << "Usage:\n";
-    std::cout << "  loyal run <filename.loyal> [port:1234]\n";
-    std::cout << "  loyal build <filename.loyal>\n";
+    std::cout << "  loyal run <app.loyal> [port:1234]\n";
+    std::cout << "  loyal build <app.loyal>\n";
+    std::cout << "  loyal package <app.loyal> [-o <dir>]\n";
     std::cout << "  loyal version\n";
     std::cout << "====================================\n";
 }
 
 int main(int argc, char *argv[])
 {
+    SetConsoleOutputCP(CP_UTF8);
+
     if (argc < 2)
     {
         print_usage();
@@ -30,7 +37,83 @@ int main(int argc, char *argv[])
 
     if (command == "version")
     {
-        std::cout << "Loyal Framework v2.0 (JIT Enabled)\n";
+        std::cout << "Loyal Version: 1.8.014 Build 00 261216 Alpha" << std::endl;
+        return 0;
+    }
+
+    if (command == "package")
+    {
+        if (argc < 3)
+        {
+            std::cerr << "[Error] Missing .loyal file\n";
+            return 1;
+        }
+
+        std::string entry_file = argv[2];
+        if (entry_file.find(".loyal") == std::string::npos)
+            entry_file += ".loyal";
+
+        std::filesystem::path entry_path(entry_file);
+        std::string project_name = entry_path.stem().string();
+
+        std::filesystem::path out_dir = std::filesystem::path("dist") / project_name;
+        for (int i = 3; i < argc; ++i)
+        {
+            if (std::string(argv[i]) == "-o" && i + 1 < argc)
+            {
+                out_dir = argv[i + 1];
+            }
+        }
+
+        std::filesystem::create_directories(out_dir);
+
+        char exe_path[MAX_PATH];
+        GetModuleFileNameA(NULL, exe_path, MAX_PATH);
+
+        std::filesystem::copy_file(
+            exe_path,
+            out_dir / "loyal.exe",
+            std::filesystem::copy_options::overwrite_existing);
+
+        std::filesystem::copy_file(
+            entry_path,
+            out_dir / entry_path.filename(),
+            std::filesystem::copy_options::overwrite_existing);
+
+        if (std::filesystem::exists("app.econf"))
+        {
+            std::filesystem::copy_file(
+                "app.econf",
+                out_dir / "app.econf",
+                std::filesystem::copy_options::overwrite_existing);
+        }
+
+        if (std::filesystem::exists("public"))
+        {
+            std::filesystem::copy(
+                "public",
+                out_dir / "public",
+                std::filesystem::copy_options::recursive |
+                    std::filesystem::copy_options::overwrite_existing);
+        }
+
+        std::ofstream bat(out_dir / "run.bat");
+        bat << "@echo off\r\n";
+        bat << "cd /d \"%~dp0\"\r\n";
+        bat << "loyal.exe run " << entry_path.filename().string() << "\r\n";
+        bat << "pause\r\n";
+        bat.close();
+
+        std::string zip_path = (out_dir.parent_path() / (project_name + ".zip")).string();
+        std::string tar_cmd =
+            "tar.exe -a -c -f \"" + zip_path + "\" -C \"" +
+            out_dir.parent_path().string() + "\" \"" +
+            out_dir.filename().string() + "\" > nul 2>&1";
+        system(tar_cmd.c_str());
+
+        std::cout << "[Loyal] Packaged to: " << out_dir.string() << std::endl;
+        std::cout << "[Loyal] Zip: " << zip_path << std::endl;
+        std::cout << "[Loyal] Note: target machine still needs MSVC cl.exe in PATH for JIT." << std::endl;
         return 0;
     }
 
@@ -38,59 +121,57 @@ int main(int argc, char *argv[])
     {
         if (argc < 3)
         {
-            std::cerr << "[Error] Missing filename.\n";
+            std::cerr << "[Error] Missing .loyal file\n";
             return 1;
         }
 
-        // 👈 完美获取你传入的文件名
         std::string entry_file = argv[2];
         if (entry_file.find(".loyal") == std::string::npos)
-        {
             entry_file += ".loyal";
-        }
 
-        // 👈 解析你传入的那个文件
-        std::cout << "[Loyal] Parsing " << entry_file << "..." << std::endl;
-        auto result = loyal::parse_loyal_file(entry_file);
-        if (!result.file_found)
+        loyal::ParseResult parsed = loyal::parse_loyal_file(entry_file);
+        if (!parsed.file_found)
         {
             std::cerr << "[Error] Cannot find " << entry_file << "\n";
             system("pause");
             return 1;
         }
 
-        // JIT 编译
-        std::cout << "[Loyal] Compiling C++ business logic to DLL..." << std::endl;
-        std::string current_dll = "";
-        if (!loyal::build_dll(result.routes, current_dll))
+        std::string dll_name;
+        if (!loyal::build_dll(parsed.routes, dll_name))
         {
-            std::cerr << "[Error] JIT Compilation Failed!\n";
+            std::cerr << "[Error] JIT Compilation Failed\n";
             system("pause");
             return 1;
         }
-        std::cout << "[Loyal] Build Success -> " << current_dll << "\n";
 
         if (command == "build")
         {
-            std::cout << "[Loyal] Build complete. Exiting.\n";
+            std::cout << "[Loyal] Build Success -> " << dll_name << "\n";
             return 0;
         }
 
-        // 端口解析：优先用命令行传的，其次用文件里写的，最后默认 8000
-        int final_port = (result.server_port != -1) ? result.server_port : 8000;
-
-        // 如果你敲了 [port:1234]，覆盖端口
+        int final_port = (parsed.server_port != -1) ? parsed.server_port : 8000;
         if (argc >= 4)
         {
-            std::string portArg = argv[3];
-            if (portArg.rfind("port:", 0) == 0)
+            std::string port_arg = argv[3];
+            if (port_arg.rfind("port:", 0) == 0)
             {
-                final_port = std::stoi(portArg.substr(5));
+                final_port = std::stoi(port_arg.substr(5));
             }
         }
 
-        std::cout << "\n* * * * * * *" << std::endl;
-        std::cout << "SECURITY WARNING: Loyal can execute arbitrary C++ code. Please ensure data security." << std::endl;
+        HANDLE hCon = GetStdHandle(STD_OUTPUT_HANDLE);
+
+        std::cout << "* * * * * * *" << std::endl;
+        SetConsoleTextAttribute(
+            hCon,
+            BACKGROUND_RED | BACKGROUND_INTENSITY |
+                FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY);
+        std::cout << "SECURITY WARNING: Loyal can execute arbitrary C++ code on your device. When using Loyal Post Command for debugging, please pay attention to your environment's safety." << std::endl;
+        SetConsoleTextAttribute(hCon, FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
+
+        std::cout << "Loyal Version: 1.8.014 Build 00 261216 Alpha" << std::endl;
         std::cout << "URL: http://localhost:" << final_port << std::endl;
         std::cout << "Press CTRL+C to quit" << std::endl;
         std::cout << "Running..." << std::endl;
@@ -98,8 +179,32 @@ int main(int argc, char *argv[])
         std::cout << "* * * * * * *\n"
                   << std::endl;
 
-        // 👈 把 entry_file 传进去给服务器做监控
+        loyal::g_shutdown_flag = false;
+        loyal::g_reboot_flag = false;
+
         loyal::start_server(final_port, true, entry_file);
+
+        if (loyal::g_reboot_flag.load())
+        {
+            char exe_path[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_path, MAX_PATH);
+
+            std::string args;
+            for (int i = 1; i < argc; ++i)
+            {
+                args += "\"" + std::string(argv[i]) + "\" ";
+            }
+
+            std::string cmd_line = "\"" + std::string(exe_path) + "\" " + args;
+
+            STARTUPINFOA si{};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi{};
+
+            CreateProcessA(NULL, &cmd_line[0], NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+            Sleep(200);
+        }
+
         return 0;
     }
 

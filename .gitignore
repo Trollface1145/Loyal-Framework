@@ -1,15 +1,21 @@
-# 编译产物
+# 忽略编译产物
+Bin/
 *.exe
 *.obj
 *.dll
 *.lib
 *.exp
-*.ilk
-*.pdb
+*.econf
+*.~econf
 *.log
 
-# 整个 Bin 目录
-Bin/
+# 忽略本地用户配置
+.vs/
+.vscode/
+CMakeUserPresets.json
+
+# 忽略静态测试文件（如果有别人想用，让他们自己建）
+public/
 
 # 临时文件
 *.tmp

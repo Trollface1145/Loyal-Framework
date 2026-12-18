@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <map>
+#include <atomic>
 
 namespace loyal
 {
@@ -15,13 +16,17 @@ namespace loyal
         std::map<std::string, RouteData> routes;
         int server_port = -1;
         bool file_found = false;
+        bool debug_mode = false;
     };
 
-    struct HttpRequest
+    struct RouteResult
     {
-        std::string method;
-        std::string url;
-        std::map<std::string, std::string> form_data;
-        std::map<std::string, std::string> cookies;
+        std::string body;
+        int status = 200;
+        std::string redirect_url;
+        std::string cookie_header;
     };
+
+    inline std::atomic<bool> g_shutdown_flag{false};
+    inline std::atomic<bool> g_reboot_flag{false};
 }

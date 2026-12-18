@@ -62,17 +62,7 @@ cl Loyal.cpp /std:c++17 /utf-8 /EHsc /MT /Fe:loyal.exe ws2_32.lib
 servers:8000
 
 web get:"/"
-    std::cout << "<h1>Welcome to Loyal</h1>";
-    button:"去往沙箱"?id:"btn_sandbox"?jump.web.get:"/sandbox"
-end.get
-
-web post:"/submit"
-    std::string code = loyal_ctx.form_data["code"];
-    std::string result = judge_code(code, "1 2", "3");
-    
-    if (result == "Accepted (AC)") {
-        std::cout << "<h2 style='color:green;'>Accepted</h2>";
-    }
+    std::cout << "<h1>Hello,World! Welcome to Loyal!</h1>";
 end.get
 ```
 

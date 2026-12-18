@@ -10,7 +10,8 @@ Unlike traditional web frameworks that rely on scripting engines or heavy runtim
 ## ⚠️ SECURITY WARNING
 
 **Loyal can be debugged on your computer (including some dangerous debug commands) and run C++ code!!!**
-Loyal can execute arbitrary C++ code on your device. When using Loyal Post Command for debugging, please pay attention to your environment's safety.
+
+- Loyal can execute arbitrary C++ code on your device. When using Loyal Post Command for debugging, please pay attention to your environment's safety.
 
 ## Why Loyal?
 

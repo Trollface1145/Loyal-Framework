@@ -2,7 +2,7 @@
 Latest version:
 
 - 2026/12/19 Loyal V1.8.014 Alpha Update
-  > Bugs:Unknow
+  > Bugs:[!]Note: No vulnerabilities in this version have been discovered by the developers, please use with caution
 
 ---
 

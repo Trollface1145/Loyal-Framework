@@ -100,12 +100,12 @@ end.get
 
 规则：
 
-- C++ 逻辑必须放在 code.cpp{ ... } 内。
-- code.cpp{} 外的裸 C++ 会被拒绝或警告。
-- 路由块以 end.get 结束。
-- loyal.debug:on 开启 LPC 调试。
-- servers: 指定端口。
-- button 支持 ?id:"..." 和 ?jump.web.get:"/path"。
+- C++ 逻辑必须放在 `code.cpp{ ... }` 内。
+- `code.cpp{}` 外的裸 C++ 会被拒绝或警告。
+- 路由块以 `end.get` 结束。
+- `loyal.debug:on` 开启 LPC 调试。
+- `servers:` 指定端口。
+- button 支持 `?id:"..."` 和 `?jump.web.get:"/path"`。
 
 ## Loyal Post Command（LPC）
 

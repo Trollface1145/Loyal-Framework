@@ -1,0 +1,12 @@
+用于 x86 的 Microsoft (R) C/C++ 优化编译器 19.44.35228 版
+版权所有(C) Microsoft Corporation。保留所有权利。
+
+loyal_temp.cpp
+Microsoft (R) Incremental Linker Version 14.44.35228.0
+Copyright (C) Microsoft Corporation.  All rights reserved.
+
+/dll 
+/implib:loyal_app_v2.lib 
+/out:loyal_app_v2.dll 
+loyal_temp.obj 
+  正在创建库 loyal_app_v2.lib 和对象 loyal_app_v2.exp

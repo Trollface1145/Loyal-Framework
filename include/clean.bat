@@ -1,6 +1,7 @@
-﻿@echo off
+@echo off
+chcp 65001 >nul
 ::color 0A
-title Loyal 垃圾清理器
+title Loyal ����������
 
 echo ===================================================
 echo         Creative Gears - Loyal Cleaner
@@ -9,18 +10,18 @@ echo.
 
 taskkill /F /IM loyal.exe >nul 2>&1
 
-echo [INFO] 正在物理超度 Bin 编译产物目录...
+echo [INFO] Cleaning up the Bin build output directory...
 
 if exist Bin (
     rd /s /q Bin
-    echo [+] 已彻底删除: Bin 文件夹及所有 DLL/Cpp/Obj
+    echo [+] Completely deleted: Bin folder and all DLL/Cpp/Obj files
 ) else (
-    echo [-] Bin 文件夹本来就很干净。
+    echo [-] The Bin folder is already pretty clean.
 )
 
 echo.
 echo ===================================================
-echo [SUCCESS] 垃圾清理完毕！源码目录已恢复纯洁。
+echo [SUCCESS] Trash cleanup complete! The source code directory has been restored to its original state.
 echo ===================================================
 echo.
 pause

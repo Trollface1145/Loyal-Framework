@@ -1,13 +1,26 @@
 ﻿.web.loyal
-loyal.debug:on
 servers:8000
 
 web get:"/"
-    text:"Loyal Home"
-    button:"Go About"?id:"btn_about"?jump.web.get:"/about"
+    text:"OJ_SMOKE"
+    code.cpp{
+        std::cout << "<form action='/submit' method='POST'>";
+        std::cout << "<textarea name='code' rows='5' cols='40'>";
+        std::cout << "#include &lt;iostream&gt;\nint main(){int a,b;std::cin&gt;&gt;a&gt;&gt;b;std::cout&lt;&lt;a+b;return 0;}";
+        std::cout << "</textarea><br>";
+        std::cout << "<input type='hidden' name='input_data' value='1 2'>";
+        std::cout << "<input type='hidden' name='expected' value='3'>";
+        std::cout << "<button type='submit'>Submit</button></form>";
+    }
 end.get
 
-web get:"/about"
-    text:"About Page"
-    button:"Back Home"?id:"btn_home"?jump.web.get:"/"
+web post:"/submit"
+    code.cpp{
+        std::string code = loyal_ctx.form_data["code"];
+        std::string input_data = loyal_ctx.form_data["input_data"];
+        std::string expected = loyal_ctx.form_data["expected"];
+        std::string result = judge_code(code, input_data, expected);
+        loyal_tag("h2", result);
+    }
+    button:"Back"?id:"btn_back"?jump.web.get:"/"
 end.get

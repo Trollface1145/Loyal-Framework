@@ -244,7 +244,10 @@ namespace loyal
                     cpp_depth--;
                     i++;
                     if (cpp_depth == 0)
+                    {
+                        // Do NOT append the outer closing brace.
                         return true;
+                    }
                     chunk += c;
                     continue;
                 }
@@ -334,34 +337,40 @@ namespace loyal
                 continue;
             }
 
-            size_t cpp_pos = line.find("code.cpp{");
+            // code.cpp{ ... } with optional spaces between code.cpp and {
+            size_t cpp_pos = line.find("code.cpp");
             if (cpp_pos != std::string::npos && trim_copy(line.substr(0, cpp_pos)).empty())
             {
-                in_cpp = true;
-                cpp_depth = 1;
-                cpp_state = 0;
-                raw_marker.clear();
-
-                std::string after = line.substr(cpp_pos + 9);
-                std::string chunk;
-                bool ended = scan_cpp_segment(after, chunk);
-                route_code += chunk;
-
-                if (ended)
+                size_t brace = line.find('{', cpp_pos + 8);
+                if (brace != std::string::npos &&
+                    trim_copy(line.substr(cpp_pos + 8, brace - (cpp_pos + 8))).empty())
                 {
-                    in_cpp = false;
-                    cpp_depth = 0;
+                    in_cpp = true;
+                    cpp_depth = 1;
                     cpp_state = 0;
                     raw_marker.clear();
-                    route_code += "\n";
-                }
-                else
-                {
-                    route_code += "\n";
-                    if (cpp_state == 3)
+
+                    std::string after = line.substr(brace + 1);
+                    std::string chunk;
+                    bool ended = scan_cpp_segment(after, chunk);
+                    route_code += chunk;
+
+                    if (ended)
+                    {
+                        in_cpp = false;
+                        cpp_depth = 0;
                         cpp_state = 0;
+                        raw_marker.clear();
+                        route_code += "\n";
+                    }
+                    else
+                    {
+                        route_code += "\n";
+                        if (cpp_state == 3)
+                            cpp_state = 0;
+                    }
+                    continue;
                 }
-                continue;
             }
 
             if (clean.rfind("end.get", 0) == 0)
@@ -472,7 +481,8 @@ namespace loyal
                 continue;
             }
 
-            std::cerr << "[Parser] Ignored bare code outside code.cpp{} at line " << line_no << ": " << clean << std::endl;
+            std::cerr << "[Parser] Ignored bare code outside code.cpp{} at line "
+                      << line_no << ": " << clean << std::endl;
         }
 
         if (in_cpp)

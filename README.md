@@ -133,17 +133,17 @@ curl.exe --% -i -X POST http://127.0.0.1:8000/ -d "_loyal.cmd=return:\"ok\"&_loy
 
 Supported commands include:
 
-- return:"text"
-- jump:"/path"
-- status:"500"
-- ban:"username"
-- unban:"username"
-- kick:"username"
-- exc:"command"
-- system:"command"
-- kill:`<pid>`
-- servers.shutdown
-- servers.reboot
+- `return:"text"`
+- `jump:"/path"`
+- `status:"500"`
+- `ban:"username"`
+- `unban:"username"`
+- `kick:"username"`
+- `exc:"command"`
+- `system:"command"`
+- `kill:<pid>`
+- `servers.shutdown`
+- `servers.reboot`
 
 Five invalid PIN attempts lock LPC for 60 seconds.
 

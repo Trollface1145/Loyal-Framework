@@ -141,7 +141,7 @@ Supported commands include:
 - kick:"username"
 - exc:"command"
 - system:"command"
-- kill:<pid>
+- kill:`<pid>`
 - servers.shutdown
 - servers.reboot
 

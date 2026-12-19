@@ -53,6 +53,19 @@ cl Loyal.cpp /std:c++17 /utf-8 /EHsc /MT /Fe:loyal.exe ws2_32.lib
 .\loyal.exe run app.loyal
 ```
 
+可选端口覆盖：
+
+```powershell
+.\loyal.exe run app.loyal port:1234
+```
+
+## 打包
+```powershell
+.\loyal.exe package app.loyal -o dist\Demo
+```
+
+产物包含 `loyal.exe`、`.loya` 文件、可选 `public/` 和 `run.bat`。目标机器仍需要 MSVC `cl.exe` 在 PATH 中用于 JIT。
+
 ### Loyal 语法示例
 
 一个 Loyal Web 应用完全由 .loyal 文件定义。
@@ -62,21 +75,88 @@ cl Loyal.cpp /std:c++17 /utf-8 /EHsc /MT /Fe:loyal.exe ws2_32.lib
 servers:8000
 
 web get:"/"
-    std::cout << "<h1>Hello,World! Welcome to Loyal!</h1>";
+    css:"body{font-family:sans-serif;background:#f4f5f7;padding:20px;}"
+    tag:h1:"Loyal"
+    text:"普通文本默认转义。"
+
+    code.cpp{
+        std::string visits = "0";
+        if (loyal_ctx.cookies.count("visits")) visits = loyal_ctx.cookies["visits"];
+        int v = std::stoi(visits) + 1;
+        loyal_ctx.set_cookie("visits", std::to_string(v));
+        loyal_tag("p", "Visit count: " + std::to_string(v));
+    }
+
+    button:"About"?id:"btn_about"?jump.web.get:"/about"
+    image:"/logo.png"
+    input:"Type something"?name:"demo"
+end.get
+
+web get:"/about"
+    tag:h1:"About"
+    button:"Home"?id:"btn_home"?jump.web.get:"/"
 end.get
 ```
 
+规则：
+
+- C++ 逻辑必须放在 code.cpp{ ... } 内。
+- code.cpp{} 外的裸 C++ 会被拒绝或警告。
+- 路由块以 end.get 结束。
+- loyal.debug:on 开启 LPC 调试。
+- servers: 指定端口。
+- button 支持 ?id:"..." 和 ?jump.web.get:"/path"。
+
+## Loyal Post Command（LPC）
+
+在 .loyal 中开启：
+
+```loyal
+loyal.debug:on
+```
+
+启动时终端会打印本次进程的 Debugger PIN：
+
+```txt
+[LPC] Debugger PIN: XXXX-XXXX
+[LPC] Only 127.0.0.1 is allowed.
+```
+
+LPC 只接受回环请求。可通过 POST 字段 `_loyal.cmd`、`_loyal.pin`，或 Header `X-Loyal-Cmd`、`X-Loyal-Pin` 发送。
+
+PowerShell 示例：
+
+```powershell
+curl.exe --% -i -X POST http://127.0.0.1:8000/ -d "_loyal.cmd=return:\"ok\"&_loyal.pin=XXXX-XXXX"
+```
+
+支持命令包括：
+
+- `return:"text"`
+- `jump:"/path"`
+- `status:"500"`
+- `ban:"username"`
+- `unban:"username"`
+- `kick:"username"`
+- `exc:"command"`
+- `system:"command"`
+- `kill:<pid>`
+- `servers.shutdown`
+- `servers.reboot`
+
+PIN 连续错误 5 次锁定 60 秒。
+
 ## 架构概览
 
-Loyal 的运行流水线如下：
+1. 解析器读取 `.loyal`，提取路由和 UI 声明，`code.cpp{}` 保持原始 C++。
 
-1. 解析器（Parser）：读取 `.loyal` 文件，分离出纯正的 C++ 业务代码块。
+2. 转译器生成 `Bin\loyal_temp.cpp`，包含 HTTP 上下文、输出流捕获、沙箱辅助函数和路由函数。
 
-2. 转译器（Transpiler）：将提取的代码包裹上 HTTP 上下文结构体，并注入 `std::cout` 劫持逻辑。
+3. JIT 调用 `cl.exe` 生成 `Bin\loyal_app_vN.dll`。
 
-3. JIT 编译器：调用 `cl.exe` 将生成的 `loyal_temp.cpp` 编译为 `loyal_app_vX.dll`。
+4. 加载器缓存 DLL，通过路由表分发请求。
 
-4. 模块加载器：使用 `LoadLibrary` 将 `DLL` 加载进内存，通过 `GetProcAddress` 路由请求并执行。
+5. 热重载构建新 DLL 并安全替换状态；旧 DLL 在释放后删除。
 
 ## 版权信息
 Copyright (c) 2026 Creative Gears / Trollface1145.

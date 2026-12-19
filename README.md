@@ -53,7 +53,21 @@ To start the server, execute:
 .\loyal.exe run app.loyal
 ```
 
-## Loyal Syntax Example
+Optional port override:
+
+```powershell
+.\loyal.exe run app.loyal port:1234
+```
+
+### Package
+
+```powershell
+.\loyal.exe package app.loyal -o dist\Demo
+```
+
+The package contains `loyal.exe`, the .loyal file, optional `public/` and `run.bat`. Target machines still need MSVC `cl.exe` in PATH for JIT compilation.
+
+### Loyal Syntax Example
 
 A Loyal web application is defined in `.loyal` files.
 
@@ -62,11 +76,62 @@ A Loyal web application is defined in `.loyal` files.
 servers:8000
 
 web get:"/"
-    std::cout << "<h1>Hello,World! Welcome to Loyal!</h1>";
+    css:"body{font-family:sans-serif;background:#f4f5f7;padding:20px;}"
+    tag:h1:"Loyal"
+    text:"Plain text is escaped by default."
+
+    code.cpp{
+        std::string visits = "0";
+        if (loyal_ctx.cookies.count("visits")) visits = loyal_ctx.cookies["visits"];
+        int v = std::stoi(visits) + 1;
+        loyal_ctx.set_cookie("visits", std::to_string(v));
+        loyal_tag("p", "Visit count: " + std::to_string(v));
+    }
+
+    button:"About"?id:"btn_about"?jump.web.get:"/about"
+    image:"/logo.png"
+    input:"Type something"?name:"demo"
+end.get
+
+web get:"/about"
+    tag:h1:"About"
+    button:"Home"?id:"btn_home"?jump.web.get:"/"
 end.get
 ```
 
-## Architecture Overview
+Rules:
+
+- C++ logic must be inside `code.cpp{ ... `.
+- Bare C++ outside `code.cpp{}` is rejected or warned.
+- Route blocks end with `end.get`.
+- loyal.debug:on enables LPC debugging.
+- servers: sets the port.
+- button supports `?id:"..."` and `?jump.web.get:"/path"`.
+
+### Loyal Post Command (LPC)
+
+Enable in `.loyal`:
+
+```loyal
+loyal.debug:on
+```
+
+```txt
+[LPC] Debugger PIN: XXXX-XXXX
+[LPC] Only 127.0.0.1 is allowed.
+```
+
+LPC only accepts loopback requests. Send with POST fields `_loyal.cmd` and `_loyal.pin`, or headers `X-Loyal-Cmd` and `X-Loyal-Pin`.
+
+PowerShell example:
+
+```powershell
+curl.exe --% -i -X POST http://127.0.0.1:8000/ -d "_loyal.cmd=return:\"ok\"&_loyal.pin=XXXX-XXXX"
+```
+
+At startup the terminal prints a per-process Debugger PIN:
+
+### Architecture Overview
 
 Loyal operates through the following pipeline:
 

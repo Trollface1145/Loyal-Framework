@@ -59,7 +59,7 @@ Optional port override:
 .\loyal.exe run app.loyal port:1234
 ```
 
-### Package
+## Package
 
 ```powershell
 .\loyal.exe package app.loyal -o dist\Demo
@@ -67,7 +67,7 @@ Optional port override:
 
 The package contains `loyal.exe`, the .loyal file, optional `public/` and `run.bat`. Target machines still need MSVC `cl.exe` in PATH for JIT compilation.
 
-### Loyal Syntax Example
+## Loyal Syntax Example
 
 A Loyal web application is defined in `.loyal` files.
 
@@ -108,13 +108,15 @@ Rules:
 - servers: sets the port.
 - button supports `?id:"..."` and `?jump.web.get:"/path"`.
 
-### Loyal Post Command (LPC)
+## Loyal Post Command (LPC)
 
 Enable in `.loyal`:
 
 ```loyal
 loyal.debug:on
 ```
+
+At startup the terminal prints a per-process Debugger PIN:
 
 ```txt
 [LPC] Debugger PIN: XXXX-XXXX
@@ -129,19 +131,33 @@ PowerShell example:
 curl.exe --% -i -X POST http://127.0.0.1:8000/ -d "_loyal.cmd=return:\"ok\"&_loyal.pin=XXXX-XXXX"
 ```
 
-At startup the terminal prints a per-process Debugger PIN:
+Supported commands include:
 
-### Architecture Overview
+- return:"text"
+- jump:"/path"
+- status:"500"
+- ban:"username"
+- unban:"username"
+- kick:"username"
+- exc:"command"
+- system:"command"
+- kill:<pid>
+- servers.shutdown
+- servers.reboot
 
-Loyal operates through the following pipeline:
+Five invalid PIN attempts lock LPC for 60 seconds.
 
-1. Parser: Reads the `.loyal` file and extracts the pure C++ code blocks.
+## Architecture Overview
 
-2. Transpiler: Wraps the extracted code with HTTP context structures and `std::cout` stream hijacking logic.
+1. Parser reads .loyal, extracts routes and UI declarations, and keeps `code.cpp{}` as raw C++.
 
-3. JIT Compiler: Invokes `cl.exe` to compile the generated `loyal_temp.cpp` into `loyal_app_vX.dll`.
+2. Transpiler generates `Bin\loyal_temp.cpp` with HTTP context, stream capture, sandbox helpers, and route functions.
 
-4. Loader: Loads the DLL into memory using LoadLibrary, routes the request via GetProcAddress, and executes
+3. JIT invokes `cl.exe` to produce `Bin\loyal_app_vN.dll`.
+
+4. Loader caches the DLL and dispatches requests through the route table.
+
+5. Hot reload builds a new DLL and swaps state safely; old DLL files are removed after release.
 
 ## Copyright
 

@@ -101,7 +101,7 @@ end.get
 
 Rules:
 
-- C++ logic must be inside `code.cpp{ ... `.
+- C++ logic must be inside `code.cpp{ ... }`.
 - Bare C++ outside `code.cpp{}` is rejected or warned.
 - Route blocks end with `end.get`.
 - loyal.debug:on enables LPC debugging.

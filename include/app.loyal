@@ -16,7 +16,7 @@ web get:"/"
     code.cpp{
         std::cout << "<div class='card'>";
         loyal_tag("h1", "Loyal OJ");
-        loyal_text("Version: 1.8.014 Alpha");
+        loyal_text("Version: 1.19.0-Build 01-20261227-Beta");
         std::cout << "</div>";
     }
     button:"Open Problem 1001"?id:"btn_1001"?jump.web.get:"/problem?id=1001"

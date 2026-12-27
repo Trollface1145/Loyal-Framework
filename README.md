@@ -7,15 +7,16 @@
 Loyal is a pure native, high-performance web framework built entirely from scratch in C++17. 
 Unlike traditional web frameworks that rely on scripting engines or heavy runtimes, Loyal uses a **JIT (Just-In-Time) compilation engine** to compile your C++ backend logic into dynamic link libraries (DLL) on the fly, offering extreme performance and hot-reloading capabilities.
 
-**Current release: `1.8.014 Alpha` (Build 00, 2026-12-16).** Run `Loyal.exe version` to confirm which build you have. The feature set in this document matches that build.
+**Current release: `1.19.0-Build 01-20261227-Beta`.** Run `Loyal.exe version` to confirm which build you have. The feature set in this document matches that build.
 
-## What is in 1.8.014
+## What is in 1.19.0
 
 - JIT route compilation with thread-safe hot reload (`code.cpp{}` blocks, no restart).
 - Declarative HTML/UI syntax: `tag:`, `text:`, `button`, `input`, `image`, inline `css`, cookies, query/form helpers.
 - Built-in process sandbox (OJ judge): `judge_code()` with time limit and output capture.
 - LPC debug console with a per-process Debugger PIN, 5-failure lock and optional remote access.
 - Optional DLL plugin system (ABI 2), plugin quick commands (`_plu`), sample middleware/debugger plugins and the `devpanel` GUI debugger.
+- `devpanel` 1.6.0: per-process panel token for every `/api/*` call (5-failure lock, rotate on restart), latency/QPS/status/method charts with hover details, and the Debugger PIN printed in a highlighted startup banner.
 - `loyal build`, `loyal package`, `loyal version`, and a `dist\`-based release mode that disables every debug endpoint.
 
 ## ⚠️ SECURITY WARNING
@@ -159,11 +160,14 @@ Enable in `.loyal`:
 loyal.debug:on
 ```
 
-At startup the terminal prints a per-process Debugger PIN:
+At startup the terminal prints a highlighted, boxed per-process Debugger PIN (yellow text):
 
 ```txt
-[LPC] Debugger PIN: XXXX-XXXX
-[LPC] Only 127.0.0.1 is allowed.
+  ============================================================
+     LPC DEBUGGER PIN  :  XXXX-XXXX
+     remote LPC allowed (loyal.debug.onlyport:off)
+     5 wrong PIN attempts lock LPC for 60 seconds
+  ============================================================
 ```
 
 LPC accepts loopback requests only. To allow other hosts, add the top-level line `loyal.debug.onlyport:off` — the PIN is still required, and five wrong PINs lock LPC for 60 seconds.
@@ -246,17 +250,19 @@ ABI v2 (`include/loyal/plugin_api.hpp`, `LOYAL_PLUGIN_ABI_VERSION = 2`):
 - `info` carries `abi_version`, `name`, `version`, `type` (`middleware` / `debugger` / `backend`). ABI 2 has no backend takeover callback yet, so a `backend` plugin may serve its own auxiliary endpoint (as `devpanel` does) without changing Loyal's built-in HTTP behavior.
 - ABI 2 hands over the raw traffic: request `method` / `path` (query string included) / `query` / `client_ip` / `http_version` / `headers` / `body` and response `status` / `headers` / `body` / `body_bytes` / `duration_us` / `matched`. Bodies are capped at 64 KB by the host and flagged with `*_truncated`.
 
-Example plugins live in `Plugin\middleware`, `Plugin\debugger` and `Plugin\devpanel`; build them with `Plugin\build_plugins.bat`. A prebuilt x64 `Plugin\devpanel.dll` (1.5.0) is committed so the panel works without a compiler; rebuild the folder yourself for x86 or after changing plugin code.
+Example plugins live in `Plugin\middleware`, `Plugin\debugger` and `Plugin\devpanel`; build them with `Plugin\build_plugins.bat`. A prebuilt x64 `Plugin\devpanel.dll` (1.6.0) is committed so the panel works without a compiler; rebuild the folder yourself for x86 or after changing plugin code.
 
-`devpanel` is a GUI debugger in the spirit of Flask's debug toolbar: a `backend`-type plugin that starts its own panel (loopback by default). Loyal's main HTTP path is untouched. It shows totals, error rate, avg/P50/P95/max latency, 60 s QPS, traffic, route/reload counters, uptime, a latency chart, status and method distributions, busiest routes; a sortable request table with text/method/status/min-duration/errors-only/matched-only filters; a detail drawer with raw request headers, request body, response headers, response body, generated `curl` and full JSON (each copyable); a route table with per-route hits/avg/P95/errors (click to filter requests); a event stream (server start/stop, route table, hot reload, LPC status codes, plugin lifecycle); plus CSV/JSON export, clear, pause, refresh interval and light/dark themes. The whole panel is bilingual (Chinese/English, `EN` / `中文` button, remembered per browser), and the page header is text only (no logo tile). Captured data is **raw and unmasked** (ABI 2), so the panel binds `127.0.0.1` only and keeps at most 500 requests with 8 KB per header/body field. **It only collects data when `loyal.debug:on` is set**; otherwise the page shows a locked notice with the exact line to add and nothing is recorded.
+`devpanel` is a GUI debugger in the spirit of Flask's debug toolbar: a `backend`-type plugin that starts its own panel (loopback by default). Loyal's main HTTP path is untouched. It shows totals, error rate, avg/P50/P95/max latency, 60 s QPS, traffic, route/reload counters, uptime, and a compact chart grid: a latency line/area chart with a P95 reference line and per-point hover details, a 60 s QPS bar chart, a status donut and method bars, each capped at a readable width instead of stretching across the window. It also has a sortable request table with text/method/status/min-duration/errors-only/matched-only filters; a detail drawer with raw request headers, request body, response headers, response body, generated `curl` and full JSON (each copyable); a route table with per-route hits/avg/P95/errors (click to filter requests); an event stream (server start/stop, route table, hot reload, LPC status codes, plugin lifecycle); plus CSV/JSON export, clear, pause, refresh interval and light/dark themes. The whole panel is bilingual (Chinese/English, `EN` / `中文` button, remembered per browser), and the page header is text only (no logo tile). Captured data is **raw and unmasked** (ABI 2), so the panel binds `127.0.0.1` only and keeps at most 500 requests with 8 KB per header/body field. **It only collects data when `loyal.debug:on` is set**; otherwise the page shows a locked notice with the exact line to add and nothing is recorded.
+
+**Panel token (devpanel 1.6.0)**: every start prints a random `PANEL TOKEN` in a highlighted terminal box. The browser page asks for it once per tab, keeps it in `sessionStorage`, and sends it as `X-Loyal-Panel-Token` on every `/api/*` call; a stale tab with no or old token only gets 401 and cannot read traffic or send commands. Five wrong submissions from one client lock that client for 60 seconds (a rotating token clears the lock). The token never appears in the HTML, is not written to disk, and can be rotated with `devpanel.token:rotate`; it is **not** the app's Debugger PIN.
 
 The last tab, **Console** (调试命令), sends LPC debug commands from the browser (`servers.shutdown`, `servers.reboot`, `status:"200"`, `ban`/`unban`/`kick`, `exc`, `system`, `kill`, `return`, `jump`, plus a free-form command box). It needs both `loyal.debug:on` and the top-level line `loyal.debug.onlyport:off` in the app `.loyal`; without them the tab shows only a gate explaining what to add, and `POST /api/lpc` answers 403. The PIN is typed into the page per session, kept in memory only, sent once per request, never logged to disk or console; the panel relays the command to the app port over loopback, so the browser never talks to the app directly. Exit the console with `servers.shutdown` when you are done.
 
 How to open it:
 
-1. Start Loyal; the terminal prints the panel URL: `[Plugin] [devpanel] devpanel ready: GUI debugging at http://127.0.0.1:8140/`.
-2. Open `http://127.0.0.1:8140/` in any browser on the same machine (the panel is a second port; your app keeps 8000/8100).
-3. Want it opened automatically? Set `LOYAL_DEVPANEL_OPEN=1` before starting.
+1. Start Loyal; the terminal prints a boxed `URL` and `PANEL TOKEN` for the panel (`http://127.0.0.1:8140/` by default).
+2. Open that URL in any browser on the same machine, paste the token into the unlock screen (the panel is a second port; your app keeps 8000/8100).
+3. Want it opened automatically? Set `LOYAL_DEVPANEL_OPEN=1` before starting; the token still has to be entered once.
 
 ```powershell
 .\include\Loyal.exe run .\include\app.loyal    # with "include path form plugin=..." and "loyal.debug:on"
@@ -266,7 +272,7 @@ $env:LOYAL_DEVPANEL_OPEN = 1         # open the browser on startup
 $env:LOYAL_DEVPANEL_BIND = 0.0.0.0   # only if you need the page from another machine
 ```
 
-Endpoints: `GET /` (HTML), `GET /api/state` (snapshot: stats, routes, recent metadata, events, timeline, `debug` / `lpc_remote` / `panel_bind` flags), `GET /api/request?id=N` (one request with headers, bodies and `curl`), `POST /api/lpc` (relay one LPC command to the app port; body `{"pin":"...","cmd":"..."}`), `POST /api/plu` (relay one plugin quick command; same body shape), `GET /api/export` (full JSON download), `POST /api/clear`, `POST /api/clear-events`, `GET /favicon.ico` (204). The panel binds `127.0.0.1` with `SO_REUSEADDR` (a loopback probe refuses a real second instance but survives `TIME_WAIT`), and can be rebound at runtime by a plugin command. The page only covers the current tab/port you opened; it does not proxy the app's own pages. See `Plugin\README.md` for details.
+Endpoints (all `/api/*` except `POST /api/auth` require `X-Loyal-Panel-Token`, or `?token=` for direct downloads): `GET /` (HTML, no token needed), `POST /api/auth` (`{"token":"..."}` → `{ok:true}`), `GET /api/state` (snapshot: stats, routes, recent metadata, events, timeline with age, 5 s QPS buckets, `debug` / `lpc_remote` / `panel_bind` flags), `GET /api/request?id=N` (one request with headers, bodies and `curl`), `POST /api/lpc` (relay one LPC command to the app port; body `{"pin":"...","cmd":"..."}`), `POST /api/plu` (relay one plugin quick command; same body shape), `GET /api/export` (full JSON download), `POST /api/clear`, `POST /api/clear-events`, `GET /favicon.ico` (204). Responses carry `no-store`, `nosniff`, `DENY` framing and a same-origin CSP. The panel binds `127.0.0.1` with `SO_REUSEADDR` (a loopback probe refuses a real second instance but survives `TIME_WAIT`), and can be rebound at runtime by a plugin command. The page only covers the current tab/port you opened; it does not proxy the app's own pages. See `Plugin\README.md` for details.
 
 ### Plugin quick commands (`_plu`)
 
@@ -279,7 +285,7 @@ Anything a plugin wants to expose to the developer can be sent as a *plugin quic
 
 Dispatch rules: plugins are asked in declaration order; `loyal_plugin_on_command` returns `0` (not mine → next plugin), `>0` (handled), `<0` (failed). Each call has a 2 s timeout, a 4 KB output buffer with an overflow guard, and runs on its own thread, so a hung or crashing plugin only affects that command (its command entry is then suspended) — never the HTTP server. Audit lines record source IP, plugin name, command and result: `[PLU] from 127.0.0.1 plugin=devpanel cmd="devpanel.status" result=ok (0 ms)`. The PIN and cookies are never passed to plugins and never logged.
 
-`devpanel` implements `devpanel.status`, `devpanel.ping`, `devpanel.bind:<ipv4>`, `devpanel.remote:on` and `devpanel.remote:off`. `remote:on` rebinds the panel listen socket to `0.0.0.0:8140` so other hosts can open it; it is refused unless `loyal.debug:on` is set. `remote:off` goes back to loopback. Because the panel shows raw traffic, opening it to the LAN is a deliberate, risky action.
+`devpanel` implements `devpanel.status`, `devpanel.ping`, `devpanel.token` (masked), `devpanel.token:rotate` (new token, clears the auth lock, old token stops working), `devpanel.bind:<ipv4>`, `devpanel.remote:on` and `devpanel.remote:off`. `remote:on` rebinds the panel listen socket to `0.0.0.0:8140` so other hosts can open it; it is refused unless `loyal.debug:on` is set. Remote browsers still need the panel token and, for commands, the Debugger PIN. `remote:off` goes back to loopback. Because the panel shows raw traffic, opening it to the LAN is a deliberate, risky action.
 
 **Disclaimer**: plugin quick commands execute plugin code chosen by whoever built the DLL. Their side effects and security consequences are the plugin developer's responsibility; Loyal only authenticates, dispatches, isolates failures and records. Load only plugins you compiled yourself.
 
@@ -307,4 +313,5 @@ Graceful exit: `servers.shutdown` over LPC or a single Ctrl+C stops the accept l
 
 Copyright (c) 2026 Creative Gears / Trollface1145.
 All rights reserved.
+
 

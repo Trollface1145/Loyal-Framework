@@ -7,15 +7,16 @@
 Loyal 是一个完全从零开始，使用 C++17 手搓的纯原生高性能 Web 框架。
 与依赖脚本引擎或庞大运行时的传统 Web 框架不同，Loyal 使用 **JIT（即时编译）引擎**，在运行时将你的 C++ 后端逻辑动态编译为动态链接库（DLL），从而提供极致的性能和热重载能力。
 
-**当前版本：`1.8.014 Alpha`（Build 00，2026-12-16）。** 可用 `Loyal.exe version` 确认本机构建；本文功能描述与该版本一致。
+**当前版本：`1.19.0-Build 01-20261227-Beta`。** 可用 `Loyal.exe version` 确认本机构建；本文功能描述与该版本一致。
 
-## 1.8.014 包含什么
+## 1.19.0 包含什么
 
 - JIT 路由编译 + 线程安全热重载（`code.cpp{}` 代码块，无需重启）。
 - 声明式 HTML/UI 语法：`tag:`、`text:`、`button`、`input`、`image`、内联 `css`、Cookie、query/form 辅助函数。
 - 内置进程沙箱（OJ 判题）：`judge_code()`，带时间限制与输出捕获。
 - LPC 调试控制台：每进程 Debugger PIN、5 次错误锁 60 秒、可选远程访问。
 - 可选 DLL 插件系统（ABI 2）、插件快捷命令 `_plu`、middleware/debugger 示例插件与 `devpanel` 图形调试面板。
+- `devpanel` 1.6.0：每次启动生成面板令牌，所有 `/api/*` 都要携带（连续 5 次错误锁 60 秒、重启即换新）；提供延迟 / 吞吐 / 状态 / 方法统计图与悬停详情；Debugger PIN 改为高亮启动横幅。
 - `loyal build`、`loyal package`、`loyal version`，以及 `dist\` 目录触发的发布模式（禁用全部调试端点）。
 
 ## ⚠️ 安全警告
@@ -158,11 +159,14 @@ end.get
 loyal.debug:on
 ```
 
-启动时终端会打印本次进程的 Debugger PIN：
+启动时终端会用黄色高亮框打印本次进程的 Debugger PIN：
 
 ```txt
-[LPC] Debugger PIN: XXXX-XXXX
-[LPC] Only 127.0.0.1 is allowed.
+  ============================================================
+     LPC DEBUGGER PIN  :  XXXX-XXXX
+     remote LPC allowed (loyal.debug.onlyport:off)
+     5 wrong PIN attempts lock LPC for 60 seconds
+  ============================================================
 ```
 
 LPC 默认只接受回环请求。想允许其他主机访问，在 `.loyal` 顶层加 `loyal.debug.onlyport:off`——PIN 仍然必填，连续错 5 次锁定 60 秒。
@@ -245,17 +249,19 @@ ABI v2（`include/loyal/plugin_api.hpp`，`LOYAL_PLUGIN_ABI_VERSION = 2`）：
 - `info` 包含 `abi_version`、`name`、`version`、`type`（`middleware` / `debugger` / `backend`）。ABI 2 目前还没有"接管后端"的回调，`backend` 插件可以像 `devpanel` 那样自己起一个辅助端点，但不得改变 Loyal 内置 HTTP 行为。
 - ABI 2 把原始流量交给插件：请求侧 `method` / `path`（含查询串）/ `query` / `client_ip` / `http_version` / `headers` / `body`，响应侧 `status` / `headers` / `body` / `body_bytes` / `duration_us` / `matched`。宿主对请求体、响应体各截断到 64 KB，并用 `*_truncated` 标记。
 
-示例插件在 `Plugin\middleware`、`Plugin\debugger` 与 `Plugin\devpanel`，用 `Plugin\build_plugins.bat` 编译。仓库内附带预编译的 x64 `Plugin\devpanel.dll`（1.5.0），没有编译器也能直接开面板；x86 或改过插件源码时请自行重编。
+示例插件在 `Plugin\middleware`、`Plugin\debugger` 与 `Plugin\devpanel`，用 `Plugin\build_plugins.bat` 编译。仓库内附带预编译的 x64 `Plugin\devpanel.dll`（1.6.0），没有编译器也能直接开面板；x86 或改过插件源码时请自行重编。
 
-`devpanel` 是 Flask Debug Toolbar 风格的 **带 GUI 的 backend 调试面板**：插件自己起一个小 HTTP 面板（默认只监听回环地址，可由插件命令重绑），Loyal 主 HTTP 路径完全不变。功能包括：总请求/错误率/平均/P50/P95/最大值、60 秒 QPS、流量、路由与热重载计数、运行时长、延迟曲线、状态分布、方法分布、热点路由；可排序的请求表（文本/方法/状态类/最小耗时/只看错误/只看命中路由过滤）；详情抽屉（原始请求头、请求体、响应头、响应体、自动生成的 `curl`、完整 JSON，都能一键复制）；路由表（命中数/平均/P95/错误，点击即可按该路由过滤请求）；事件流（启停、路由表、热重载、LPC 状态码、插件生命周期）；CSV/JSON 导出、清空、暂停、刷新间隔、深浅色主题。整页**中英双语**（右上 `EN` / `中文`，选择记在浏览器 localStorage），页头只有文字、没有图标块。采集内容是**原始数据、不脱敏**（ABI 2），因此面板只绑 `127.0.0.1`，最多留 500 条请求、每个头/体字段最多 8 KB。**只有 `.loyal` 开了 `loyal.debug:on` 时才采集数据**；没开调试时页面显示锁定提示和具体开启方法，不记录任何请求。
+`devpanel` 是 Flask Debug Toolbar 风格的 **带 GUI 的 backend 调试面板**：插件自己起一个小 HTTP 面板（默认只监听回环地址，可由插件命令重绑），Loyal 主 HTTP 路径完全不变。功能包括：总请求/错误率/平均/P50/P95/最大值、60 秒 QPS、流量、路由与热重载计数、运行时长，以及紧凑图表区——带 P95 参考线和逐点悬停详情的延迟折线/面积图、最近 60 秒 QPS 柱状图、状态环形图、方法分布条，每张图都有最大宽度，不会横向拉满整行；可排序的请求表（文本/方法/状态类/最小耗时/只看错误/只看命中路由过滤）；详情抽屉（原始请求头、请求体、响应头、响应体、自动生成的 `curl`、完整 JSON，都能一键复制）；路由表（命中数/平均/P95/错误，点击即可按该路由过滤请求）；事件流（启停、路由表、热重载、LPC 状态码、插件生命周期）；CSV/JSON 导出、清空、暂停、刷新间隔、深浅色主题。整页**中英双语**（右上 `EN` / `中文`，选择记在浏览器 localStorage），页头只有文字、没有图标块。采集内容是**原始数据、不脱敏**（ABI 2），因此面板只绑 `127.0.0.1`，最多留 500 条请求、每个头/体字段最多 8 KB。**只有 `.loyal` 开了 `loyal.debug:on` 时才采集数据**；没开调试时页面显示锁定提示和具体开启方法，不记录任何请求。
+
+**面板令牌（devpanel 1.6.0）**：每次启动都会在终端高亮框里打印随机 `PANEL TOKEN`。浏览器每个标签页输入一次，令牌存在 `sessionStorage`，之后所有 `/api/*` 请求都带 `X-Loyal-Panel-Token`；旧页面或没有令牌的请求只会拿到 401，既读不到流量也发不了命令。同一来源连续 5 次错误锁 60 秒；用 `devpanel.token:rotate` 换令牌会同时清掉锁定。令牌不出现在 HTML 里、不写磁盘，也**不是**应用的 Debugger PIN。
 
 最后一个标签 **调试命令** 可以直接从浏览器发 LPC 调试命令（`servers.shutdown`、`servers.reboot`、`status:"200"`、`ban`/`unban`/`kick`、`exc`、`system`、`kill`、`return`、`jump`，另有自由输入框）。启用条件是 `.loyal` 同时有 `loyal.debug:on` 和顶层 `loyal.debug.onlyport:off`；缺任一条，这一页只显示说明块，`POST /api/lpc` 直接返回 403。PIN 在页面上临时输入、只留内存、每次请求带一次，不写盘也不进控制台；命令由面板在本机回环转发到应用端口，浏览器不需要直连应用、也没有跨端口 CORS 问题。调试完可用 `servers.shutdown` 直接关服务。
 
 怎么打开：
 
-1. 启动后终端会打印面板地址：`[Plugin] [devpanel] devpanel ready: GUI debugging at http://127.0.0.1:8140/`
-2. 在本机浏览器访问 `http://127.0.0.1:8140/`（面板是独立端口，应用仍占 8000/8100）
-3. 想启动即自动打开浏览器：先设 `LOYAL_DEVPANEL_OPEN=1`
+1. 启动后终端会打印一个框，里面有面板地址和 `PANEL TOKEN`（默认 `http://127.0.0.1:8140/`）
+2. 在本机浏览器访问该地址，把令牌粘进解锁框（面板是独立端口，应用仍占 8000/8100）
+3. 想启动即自动打开浏览器：先设 `LOYAL_DEVPANEL_OPEN=1`，令牌仍然需要输入一次
 
 ```powershell
 .\include\Loyal.exe run .\include\app.loyal    # app.loyal 里写 include path form plugin=...，并加 loyal.debug:on
@@ -265,7 +271,7 @@ $env:LOYAL_DEVPANEL_OPEN = 1         # 启动后自动开浏览器
 $env:LOYAL_DEVPANEL_BIND = 0.0.0.0   # 只有需要从别的机器看面板时才设
 ```
 
-端点：`GET /`（HTML）、`GET /api/state`（快照：统计、路由、最近请求元信息、事件、延迟序列，以及 `debug` / `lpc_remote` / `panel_bind` 开关状态）、`GET /api/request?id=N`（单条请求，含头/体/curl）、`POST /api/lpc`（转发一条 LPC 命令到应用端口，body 为 `{"pin":"...","cmd":"..."}`）、`POST /api/plu`（转发一条插件快捷命令，body 同上）、`GET /api/export`（整份 JSON 下载）、`POST /api/clear`、`POST /api/clear-events`、`GET /favicon.ico`（204）。面板默认绑 `127.0.0.1` 并用 `SO_REUSEADDR` + 回环探测（能跨过 `TIME_WAIT`，同时拦住真正的重复实例），监听地址可在运行时由插件命令重绑。细节见 `Plugin\README.md`。
+端点（除 `POST /api/auth` 外，所有 `/api/*` 都要 `X-Loyal-Panel-Token`，直接下载可用 `?token=`）：`GET /`（HTML，不需要令牌）、`POST /api/auth`（`{"token":"..."}` → `{ok:true}`）、`GET /api/state`（快照：统计、路由、最近请求元信息、事件、带时间差的延迟序列、5 秒一桶的 QPS，以及 `debug` / `lpc_remote` / `panel_bind` 开关状态）、`GET /api/request?id=N`（单条请求，含头/体/curl）、`POST /api/lpc`（转发一条 LPC 命令到应用端口，body 为 `{"pin":"...","cmd":"..."}`）、`POST /api/plu`（转发一条插件快捷命令，body 同上）、`GET /api/export`（整份 JSON 下载）、`POST /api/clear`、`POST /api/clear-events`、`GET /favicon.ico`（204）。响应统一带 `no-store`、`nosniff`、`DENY` 防嵌套和同源 CSP。面板默认绑 `127.0.0.1` 并用 `SO_REUSEADDR` + 回环探测（能跨过 `TIME_WAIT`，同时拦住真正的重复实例），监听地址可在运行时由插件命令重绑。细节见 `Plugin\README.md`。
 
 ### 插件快捷命令（`_plu`）
 
@@ -278,7 +284,7 @@ $env:LOYAL_DEVPANEL_BIND = 0.0.0.0   # 只有需要从别的机器看面板时�
 
 分发规则：按插件声明顺序依次询问，`loyal_plugin_on_command` 返回 `0` 表示不认识、继续问下一个，`>0` 表示已处理，`<0` 表示失败。每次调用 2 秒超时、4 KB 输出缓冲并带越界哨兵，且在独立线程执行，所以某个插件卡死/崩溃只影响这一条命令（该插件的命令入口随后被冻结），不会拖死 HTTP 服务。审计日志记录来源 IP、插件名、命令和结果：`[PLU] from 127.0.0.1 plugin=devpanel cmd="devpanel.status" result=ok (0 ms)`。PIN 与 Cookie 原文不会传给插件，也不会写进日志。
 
-`devpanel` 实现了 `devpanel.status`、`devpanel.ping`、`devpanel.bind:<ipv4>`、`devpanel.remote:on` 和 `devpanel.remote:off`。`remote:on` 会把面板监听重绑到 `0.0.0.0:8140`，让其它机器也能打开；没有 `loyal.debug:on` 时拒绝执行。`remote:off` 恢复只监听本机。面板展示原始流量，所以把面板开到局域网是明确的高风险操作。
+`devpanel` 实现了 `devpanel.status`、`devpanel.ping`、`devpanel.token`（只回显掩码）、`devpanel.token:rotate`（生成新令牌、清掉锁定、旧令牌立即失效）、`devpanel.bind:<ipv4>`、`devpanel.remote:on` 和 `devpanel.remote:off`。`remote:on` 会把面板监听重绑到 `0.0.0.0:8140`，让其它机器也能打开；没有 `loyal.debug:on` 时拒绝执行。远程浏览器仍然要面板令牌，发命令还要 Debugger PIN。`remote:off` 恢复只监听本机。面板展示原始流量，所以把面板开到局域网是明确的高风险操作。
 
 **责任声明**：插件快捷命令执行的是 DLL 作者写的代码，其副作用与安全后果由插件开发者负责；Loyal 只负责鉴权、分发、失败隔离和记录。请只加载自己编译的插件。
 
@@ -304,3 +310,5 @@ $env:LOYAL_DEVPANEL_BIND = 0.0.0.0   # 只有需要从别的机器看面板时�
 ## 版权信息
 Copyright (c) 2026 Creative Gears / Trollface1145.
 All rights reserved.
+
+

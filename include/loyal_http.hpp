@@ -524,6 +524,30 @@ namespace loyal
         return true;
     }
 
+    inline void print_lpc_pin_banner(const std::string &pin, bool remote_allowed)
+    {
+        HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+        CONSOLE_SCREEN_BUFFER_INFO old{};
+        bool colored = h && h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &old);
+        if (colored)
+            SetConsoleTextAttribute(h, FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY);
+
+        std::cout << "\n"
+                     "  ============================================================\n"
+                     "     LPC DEBUGGER PIN  :  "
+                  << pin << "\n"
+                  << "     "
+                  << (remote_allowed ? "remote LPC allowed (loyal.debug.onlyport:off)"
+                                     : "loopback 127.0.0.1 only")
+                  << "\n"
+                     "     5 wrong PIN attempts lock LPC for 60 seconds\n"
+                     "  ============================================================\n"
+                  << std::endl;
+
+        if (colored)
+            SetConsoleTextAttribute(h, old.wAttributes);
+    }
+
     inline void start_server(
         int port,
         bool activity,
@@ -612,12 +636,7 @@ namespace loyal
         std::cout << "[Loyal] Server is listening on " << bind_addr << ":" << port << "..." << std::endl;
         if (initial.debug_mode)
         {
-            std::cout << "[LPC] Debugger PIN: " << lpc_pin << std::endl;
-            if (g_lpc_remote.load())
-                std::cout << "[LPC] Remote LPC enabled by loyal.debug.onlyport:off (PIN still required)."
-                          << std::endl;
-            else
-                std::cout << "[LPC] Only 127.0.0.1 is allowed." << std::endl;
+            print_lpc_pin_banner(lpc_pin, g_lpc_remote.load());
         }
 
         if (plugins)

@@ -462,6 +462,7 @@ namespace loyal
                 std::thread([raw, ctx, kBuf]()
                             {
                     int rc = -2;
+                    TlsScope scope(raw); /* so g_api->log works on this worker thread */
                     try
                     {
                         rc = raw->on_command(ctx->cmd.c_str(), ctx->buf.data(), (unsigned int)kBuf);

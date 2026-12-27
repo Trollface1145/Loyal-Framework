@@ -38,6 +38,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -49,7 +50,7 @@ namespace
     const loyal_plugin_info_t g_info = {
         LOYAL_PLUGIN_ABI_VERSION,
         "devpanel",
-        "1.5.0",
+        "1.6.0",
         LOYAL_PLUGIN_TYPE_BACKEND};
 
     const size_t kRecentMax = 500;
@@ -123,6 +124,17 @@ namespace
     std::string g_host = "127.0.0.1:8100";
     int g_port = 8140;
 
+    /* 面板令牌：每次启动随机生成，所有 /api/* 请求都要带，防止同机其他网页/进程
+     * 直接读取原始请求数据或发调试命令。只存内存，不进日志以外的任何文件。 */
+    std::mutex g_auth_mutex;
+    std::string g_panel_token;
+    struct AuthFail
+    {
+        int fails = 0;
+        long long lock_until = 0;
+    };
+    std::map<std::string, AuthFail> g_auth_fails;
+
     const loyal_host_api_t *g_api = nullptr;
 
     long long now_ms()
@@ -146,6 +158,148 @@ namespace
     {
         if (g_api && g_api->log)
             g_api->log(level, msg.c_str());
+    }
+
+    /* ---- panel token ---- */
+    std::string normalize_token(const std::string &in)
+    {
+        std::string out;
+        out.reserve(in.size());
+        for (unsigned char c : in)
+        {
+            if (std::isxdigit(c))
+                out += (char)std::tolower(c);
+        }
+        return out;
+    }
+
+    std::string token_display(const std::string &raw)
+    {
+        std::string out;
+        for (size_t i = 0; i < raw.size(); i += 4)
+        {
+            if (i)
+                out += '-';
+            out += raw.substr(i, 4);
+        }
+        return out;
+    }
+
+    std::string rotate_panel_token()
+    {
+        std::random_device rd;
+        std::mt19937_64 gen(((unsigned long long)rd() << 32) ^ (unsigned long long)rd() ^
+                            GetTickCount64() ^ ((unsigned long long)GetCurrentProcessId() << 17));
+        static const char *hex = "0123456789abcdef";
+        std::string tok;
+        tok.reserve(32);
+        for (int i = 0; i < 32; i++)
+            tok += hex[gen() % 16];
+        {
+            std::lock_guard<std::mutex> lk(g_auth_mutex);
+            g_panel_token = tok;
+            g_auth_fails.clear();
+        }
+        return tok;
+    }
+
+    std::string panel_token_masked()
+    {
+        std::lock_guard<std::mutex> lk(g_auth_mutex);
+        if (g_panel_token.size() < 12)
+            return "****";
+        return g_panel_token.substr(0, 4) + "..." + g_panel_token.substr(g_panel_token.size() - 4);
+    }
+
+    bool token_equal(const std::string &a, const std::string &b)
+    {
+        if (a.size() != b.size() || a.empty())
+            return false;
+        unsigned char diff = 0;
+        for (size_t i = 0; i < a.size(); i++)
+            diff |= (unsigned char)(a[i] ^ b[i]);
+        return diff == 0;
+    }
+
+    enum AuthResult
+    {
+        AUTH_OK,
+        AUTH_BAD,
+        AUTH_LOCKED
+    };
+
+    AuthResult check_panel_token(const std::string &peer, const std::string &supplied,
+                                 bool count_failure)
+    {
+        std::string key = peer.empty() ? "local" : peer;
+        std::string norm = normalize_token(supplied);
+        long long now = (long long)GetTickCount64();
+
+        std::lock_guard<std::mutex> lk(g_auth_mutex);
+        AuthFail &f = g_auth_fails[key];
+        if (f.lock_until > now)
+            return AUTH_LOCKED;
+        if (f.lock_until != 0)
+        {
+            f.lock_until = 0;
+            f.fails = 0;
+        }
+
+        if (token_equal(norm, g_panel_token))
+        {
+            f.fails = 0;
+            return AUTH_OK;
+        }
+
+        /* 只有显式提交令牌的 /api/auth 才计数：刷新中的旧页面/空令牌轮询
+         * 不能把真正的主人锁在门外。 */
+        if (!count_failure)
+            return AUTH_BAD;
+
+        f.fails++;
+        if (f.fails >= 5)
+        {
+            f.fails = 0;
+            f.lock_until = now + 60000;
+            return AUTH_LOCKED;
+        }
+        return AUTH_BAD;
+    }
+
+    std::string panel_url()
+    {
+        return "http://127.0.0.1:" + std::to_string(g_port) + "/";
+    }
+
+    /* 终端里把令牌框起来；插件日志由宿主加 [Plugin] [devpanel] 前缀 */
+    void print_token_banner(bool rotated)
+    {
+        std::string tok;
+        {
+            std::lock_guard<std::mutex> lk(g_auth_mutex);
+            tok = g_panel_token;
+        }
+        auto row = [](std::string s)
+        {
+            while (s.size() < 55)
+                s += ' ';
+            return "  | " + s + " |\n";
+        };
+        std::string text = "\n"
+                           "  +" + std::string(57, '-') + "+\n" +
+                           row(std::string("LOYAL DEVPANEL  ") + (rotated ? "NEW TOKEN" : "READY")) +
+                           row("URL   : " + panel_url()) +
+                           row("TOKEN : " + token_display(tok)) +
+                           row("needed by every /api request; rotates on restart") +
+                           "  +" + std::string(57, '-') + "+";
+        HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+        CONSOLE_SCREEN_BUFFER_INFO old{};
+        bool had = h && h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &old);
+        if (had)
+            SetConsoleTextAttribute(h, FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY);
+        log_line(0, text);
+        if (had)
+            SetConsoleTextAttribute(h, old.wAttributes);
     }
 
     /* ---- JSON helpers ---- */
@@ -374,7 +528,7 @@ padding:6px 11px;font-size:12px;transition:.15s;white-space:nowrap}
 .btn:hover{border-color:var(--accent);color:var(--accent)}
 .btn.on{background:linear-gradient(135deg,rgba(91,140,255,.22),rgba(139,92,246,.22));border-color:var(--accent)}
 .btn[disabled]{opacity:.45;cursor:not-allowed}
-.wrap{max-width:1440px;margin:0 auto;padding:18px 22px 60px}
+.wrap{max-width:1200px;margin:0 auto;padding:18px 22px 60px}
 nav.tabs{display:flex;gap:6px;margin:0 0 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 nav.tabs button{background:none;border:0;color:var(--dim);padding:10px 14px;font-size:13px;cursor:pointer;
 border-bottom:2px solid transparent;font-weight:600}
@@ -387,11 +541,23 @@ section[hidden],div[hidden],nav[hidden]{display:none!important}
 .card .s{color:var(--dim);font-size:11px;margin-top:2px}
 .card.acc .v{color:var(--accent)}
 .card.bad .v{color:var(--err)}
-.grid2{display:grid;grid-template-columns:1.4fr 1fr;gap:14px;margin-top:14px}
-@media(max-width:960px){.grid2{grid-template-columns:1fr}}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;margin-top:14px;
+max-width:1120px;margin-left:auto;margin-right:auto}
+.chart.wide{grid-column:span 2}
+@media(max-width:760px){.chart.wide{grid-column:span 1}}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;box-shadow:var(--shadow)}
-.panel h3{margin:0 0 10px;font-size:12px;color:var(--dim);letter-spacing:.8px;text-transform:uppercase}
-canvas{width:100%;height:150px;display:block}
+.panel h3{margin:0 0 4px;font-size:12px;color:var(--dim);letter-spacing:.8px;text-transform:uppercase}
+.panel .sub{color:var(--dim);font-size:11px;margin:0 0 8px;font-variant-numeric:tabular-nums}
+.chartbox{position:relative;width:100%;max-width:620px;height:190px;margin:0 auto}
+.chartbox.small{height:150px;max-width:100%}
+.charttip{position:absolute;pointer-events:none;transform:translate(-50%,-115%);background:var(--bg2);
+border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:11px;color:var(--fg);
+box-shadow:var(--shadow);white-space:nowrap;z-index:5}
+canvas{display:block;width:100%;height:100%}
+.donutbox{width:150px;height:150px;margin:4px auto 6px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:center;font-size:11px;color:var(--dim)}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
+.legend b{color:var(--fg);font-weight:600}
 .bars{display:flex;flex-direction:column;gap:8px}
 .bar{display:grid;grid-template-columns:56px 1fr 52px;gap:10px;align-items:center;font-size:12px}
 .bar .t{color:var(--dim)}
@@ -451,6 +617,22 @@ html[data-theme=light] pre{background:#f2f5fc}
 .ev .t{color:var(--dim);font-variant-numeric:tabular-nums}
 .ev .k{color:var(--accent);font-weight:600}
 .locked{max-width:640px;margin:50px auto;text-align:center}
+.authgate{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;
+background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(16px);padding:20px}
+.authcard{width:min(430px,100%);background:var(--bg2);border:1px solid var(--line);border-radius:18px;
+box-shadow:0 30px 80px rgba(0,0,0,.55);padding:26px 24px}
+.authcard h1{font-size:19px;margin:14px 0 6px}
+.authcard p{color:var(--dim);font-size:12px;line-height:1.65;margin:0 0 14px}
+.authcard input{width:100%;font-family:ui-monospace,Consolas,monospace;letter-spacing:2px;margin-bottom:10px}
+.authcard .btn{width:100%;padding:9px;font-weight:600}
+#authMsg{min-height:18px;font-size:12px;color:var(--err);margin-top:8px}
+#authMsg.ok{color:var(--ok)}
+#tokenPill{cursor:pointer;border-color:rgba(245,181,68,.5);color:var(--warn)}
+#tokenPill b{color:var(--warn)}
+.pinbanner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid rgba(255,107,122,.45);
+background:rgba(255,107,122,.10);border-radius:10px;padding:8px 12px;margin:0 0 12px;font-size:12px}
+.pinbanner b{color:var(--err);letter-spacing:1px}
+.pinbanner .dim{margin-left:auto}
 .locked h1{font-size:20px;margin:0 0 8px}
 .locked p{color:var(--dim)}
 .locked code{background:rgba(91,140,255,.16);color:var(--accent);padding:2px 7px;border-radius:6px}
@@ -467,11 +649,23 @@ footer{margin-top:18px;color:var(--dim);font-size:11px;text-align:center}
 </style></head><body>)HTML";
 
     const char *kHtmlBody =
-        R"HTML(<header>
+        R"HTML(<div id="authGate" class="authgate" hidden>
+  <div class="authcard">
+    <div class="brand">Loyal <small>DevPanel</small></div>
+    <h1 data-i18n="auth.title">面板已锁定</h1>
+    <p data-i18n="auth.p1">输入终端启动日志里的面板令牌（PANEL TOKEN）。它每次启动都会变化，不会写入磁盘。</p>
+    <input type="password" id="authToken" autocomplete="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx" data-i18n-ph="auth.ph">
+    <button class="btn" id="authGo" data-i18n="auth.unlock">解锁面板</button>
+    <div id="authMsg"></div>
+    <p class="dim" data-i18n="auth.p2">连续 5 次错误将锁定 60 秒。令牌只用于访问本面板，不是应用的 Debugger PIN。</p>
+  </div>
+</div>
+<header>
   <div class="brand">Loyal <small>DevPanel</small></div>
   <span class="pill" id="pDebug"><span class="dot" id="dDot"></span><span id="dTxt" data-i18n="dbg.off">调试未开启</span></span>
   <span class="pill" id="pVerWrap"><span data-i18n="pill.plugin">插件</span> <b id="pVer">-</b></span>
   <span class="pill" id="pHost">-</span>
+  <span class="pill" id="tokenPill" title="panel token"><span data-i18n="pill.token">令牌</span> <b id="tokState">-</b></span>
   <div class="spacer"></div>
   <button class="btn" id="bPause" data-i18n="btn.pause">暂停</button>
   <select id="selRate" title="refresh"><option value="500">0.5s</option><option value="1000" selected>1s</option><option value="2000">2s</option><option value="5000">5s</option></select>
@@ -505,13 +699,30 @@ footer{margin-top:18px;color:var(--dim);font-size:11px;text-align:center}
     <div class="card"><div class="k" data-i18n="c.routes">路由 / 热重载</div><div class="v" id="sRoutes">0</div><div class="s" id="sReload">-</div></div>
     <div class="card"><div class="k" data-i18n="c.uptime">运行时长</div><div class="v" id="sUp">0</div><div class="s" id="sStarted">-</div></div>
   </div>
-  <div class="grid2">
-    <div class="panel"><h3 data-i18n="h.latency">延迟曲线 (ms, 最近 180 个请求)</h3><canvas id="cvLat" height="150"></canvas></div>
-    <div class="panel"><h3 data-i18n="h.status">状态分布</h3><div class="bars" id="bStatus"></div></div>
-  </div>
-  <div class="grid2">
-    <div class="panel"><h3 data-i18n="h.top">请求最多的路由</h3><div class="bars" id="bTop"></div></div>
-    <div class="panel"><h3 data-i18n="h.methods">方法分布</h3><div class="bars" id="bMethods"></div></div>
+  <div class="charts">
+    <div class="panel chart wide">
+      <h3 data-i18n="h.latency">延迟曲线（ms，最近 180 个请求）</h3>
+      <div class="sub" id="latSub">-</div>
+      <div class="chartbox"><canvas id="cvLat"></canvas><div id="latTip" class="charttip" hidden></div></div>
+    </div>
+    <div class="panel chart">
+      <h3 data-i18n="h.qps">吞吐（QPS，最近 60 秒）</h3>
+      <div class="sub" id="qpsSub">-</div>
+      <div class="chartbox small"><canvas id="cvQps"></canvas></div>
+    </div>
+    <div class="panel chart">
+      <h3 data-i18n="h.status">状态分布</h3>
+      <div class="donutbox"><canvas id="cvStatus"></canvas></div>
+      <div class="legend" id="lgStatus"></div>
+    </div>
+    <div class="panel chart">
+      <h3 data-i18n="h.methods">方法分布</h3>
+      <div class="bars" id="bMethods"></div>
+    </div>
+    <div class="panel chart">
+      <h3 data-i18n="h.top">请求最多的路由</h3>
+      <div class="bars" id="bTop"></div>
+    </div>
   </div>
 </section>
 
@@ -566,6 +777,7 @@ footer{margin-top:18px;color:var(--dim);font-size:11px;text-align:center}
     <p data-i18n="con.gate2">即使开启，每条命令仍然必须输入启动日志里的 Debugger PIN。</p>
   </div>
   <div id="consoleBox" hidden>
+    <div class="pinbanner"><span data-i18n="con.pinbanner">调试 PIN 在终端启动时的黄色横幅里，每次重启都会变化。</span><b>PANEL TOKEN ≠ DEBUGGER PIN</b><span class="dim" data-i18n="con.pinbanner2">面板令牌用于打开本页，调试 PIN 只用于发命令。</span></div>
     <div class="toolbar">
       <input type="password" id="lpcPin" data-i18n-ph="con.pin" autocomplete="off">
       <input type="text" id="lpcCmd" list="lpcCmds" data-i18n-ph="con.cmd" autocomplete="off">
@@ -623,12 +835,17 @@ footer{margin-top:18px;color:var(--dim);font-size:11px;text-align:center}
     const char *kHtmlJs =
         R"JS(const $=id=>document.getElementById(id);
 const DICT={
-zh:{'dbg.on':'调试已开启','dbg.off':'调试未开启','pill.plugin':'插件','pill.app':'应用','pill.panel':'面板',
+zh:{'dbg.on':'调试已开启','dbg.off':'调试未开启','pill.plugin':'插件','pill.app':'应用','pill.panel':'面板','pill.token':'令牌',
+'tok.ok':'已解锁','tok.lock':'待输入',
+'auth.title':'面板已锁定','auth.p1':'输入终端启动日志里的面板令牌（PANEL TOKEN）。它每次启动都会变化，不会写入磁盘。',
+'auth.ph':'面板令牌（终端里的 PANEL TOKEN）','auth.unlock':'解锁面板',
+'auth.p2':'连续 5 次错误将锁定 60 秒。令牌只用于访问本面板，不是应用的 Debugger PIN。',
+'auth.bad':'令牌错误，请核对终端里的 PANEL TOKEN','auth.locked':'错误次数过多，请 60 秒后再试','auth.ok':'已解锁',
 'btn.pause':'暂停','btn.resume':'继续','btn.theme':'主题','btn.open':'打开应用',
 'tab.overview':'概览','tab.requests':'请求','tab.routes':'路由','tab.events':'事件','tab.console':'调试命令',
 'c.total':'总请求','c.errors':'错误','c.avg':'平均 / P50','c.p95':'P95 / 最大','c.qps':'QPS (60s)','c.qps.s':'当前吞吐',
 'c.bytes':'流量','c.bytes.s':'响应字节','c.routes':'路由 / 热重载','c.uptime':'运行时长',
-'h.latency':'延迟曲线 (ms, 最近 180 个请求)','h.status':'状态分布','h.top':'请求最多的路由','h.methods':'方法分布',
+'h.latency':'延迟曲线（ms，最近 180 个请求）','h.qps':'吞吐（QPS，最近 60 秒）','h.status':'状态分布','h.top':'请求最多的路由','h.methods':'方法分布',
 'f.filter':'过滤 path / 路由 / IP','f.allMethods':'全部方法','f.allStatus':'全部状态','f.minms':'最小 ms',
 'f.errors':'只看错误','f.matched':'只看命中路由','f.csv':'导出 CSV','f.json':'导出 JSON','f.clear':'清空请求',
 'f.clearEv':'清空事件','ph.filter':'过滤 path / 路由 / IP','ph.minms':'最小 ms','ph.route':'过滤路由',
@@ -643,6 +860,7 @@ zh:{'dbg.on':'调试已开启','dbg.off':'调试未开启','pill.plugin':'插件
 'foot':'devpanel 默认只监听回环地址（可用插件命令改绑定）· 原始请求/响应不做脱敏 · 需要 loyal.debug:on 才会采集',
 'con.gateTitle':'远程调试未开启','con.gate1':'在业务 .loyal 顶层加一行 loyal.debug.onlyport:off，重启 Loyal 后本页才能发送调试命令。',
 'con.gate2':'即使开启，每条命令仍然必须输入启动日志里的 Debugger PIN。',
+'con.pinbanner':'调试 PIN 在终端启动时的黄色横幅里，每次重启都会变化。','con.pinbanner2':'面板令牌用于打开本页，调试 PIN 只用于发命令。',
 'con.pin':'调试 PIN (1234-ABCD)','con.cmd':'命令，例如 status:"200"','con.send':'发送','con.clear':'清屏',
 'con.history':'命令历史','con.noHistory':'还没有发送过命令','con.note':'命令由 devpanel 在本机转发到应用端口，PIN 只在本次请求里使用，不写磁盘、不进日志。',
 'con.need':'PIN 和命令都要填','con.sending':'发送中...','con.ok':'已发送','con.err':'转发失败: ','con.noLpc':'宿主未开启远程调试',
@@ -660,12 +878,17 @@ zh:{'dbg.on':'调试已开启','dbg.off':'调试未开启','pill.plugin':'插件
 'toast.copied':'已复制','toast.copyFail':'复制失败，请手动选择文本','toast.csv':'CSV 已导出 {n} 条','toast.json':'JSON 由面板服务端生成并下载',
 'toast.clearReq':'清空所有请求记录？','toast.lpcOff':'远程调试未开启','toast.pinOnly':'PIN 只在内存中使用，刷新页面即清空',
 'offline':'面板离线','csv.head':'CSV 已导出'},
-en:{'dbg.on':'Debugging enabled','dbg.off':'Debugging off','pill.plugin':'Plugin','pill.app':'App','pill.panel':'Panel',
+en:{'dbg.on':'Debugging enabled','dbg.off':'Debugging off','pill.plugin':'Plugin','pill.app':'App','pill.panel':'Panel','pill.token':'Token',
+'tok.ok':'unlocked','tok.lock':'required',
+'auth.title':'Panel locked','auth.p1':'Enter the panel token (PANEL TOKEN) printed in the terminal at startup. It changes on every start and is never written to disk.',
+'auth.ph':'Panel token (PANEL TOKEN from the terminal)','auth.unlock':'Unlock panel',
+'auth.p2':'Five wrong attempts lock this client for 60 seconds. This token protects the panel only; it is not the app Debugger PIN.',
+'auth.bad':'Wrong token, check the PANEL TOKEN in the terminal','auth.locked':'Too many attempts, try again in 60 seconds','auth.ok':'unlocked',
 'btn.pause':'Pause','btn.resume':'Resume','btn.theme':'Theme','btn.open':'Open app',
 'tab.overview':'Overview','tab.requests':'Requests','tab.routes':'Routes','tab.events':'Events','tab.console':'Console',
 'c.total':'Requests','c.errors':'Errors','c.avg':'Avg / P50','c.p95':'P95 / Max','c.qps':'QPS (60s)','c.qps.s':'current throughput',
 'c.bytes':'Traffic','c.bytes.s':'response bytes','c.routes':'Routes / reloads','c.uptime':'Uptime',
-'h.latency':'Latency (ms, last 180 requests)','h.status':'Status distribution','h.top':'Busiest routes','h.methods':'Methods',
+'h.latency':'Latency (ms, last 180 requests)','h.qps':'Throughput (QPS, last 60s)','h.status':'Status distribution','h.top':'Busiest routes','h.methods':'Methods',
 'f.filter':'Filter path / route / IP','f.allMethods':'All methods','f.allStatus':'All status','f.minms':'Min ms',
 'f.errors':'Errors only','f.matched':'Matched only','f.csv':'Export CSV','f.json':'Export JSON','f.clear':'Clear requests',
 'f.clearEv':'Clear events','ph.filter':'Filter path / route / IP','ph.minms':'Min ms','ph.route':'Filter routes',
@@ -680,6 +903,7 @@ en:{'dbg.on':'Debugging enabled','dbg.off':'Debugging off','pill.plugin':'Plugin
 'foot':'devpanel listens on loopback by default (a plugin command can rebind it) · raw request/response, no masking · requires loyal.debug:on',
 'con.gateTitle':'Remote debugging is off','con.gate1':'Add a top-level loyal.debug.onlyport:off line to the app .loyal and restart Loyal to send commands from this page.',
 'con.gate2':'Even when enabled, every command still requires the Debugger PIN printed at startup.',
+'con.pinbanner':'The Debugger PIN is in the yellow startup banner in the terminal and changes on every restart.','con.pinbanner2':'The panel token opens this page; the Debugger PIN authorizes commands.',
 'con.pin':'Debugger PIN (1234-ABCD)','con.cmd':'Command, e.g. status:"200"','con.send':'Send','con.clear':'Clear',
 'con.history':'Command history','con.noHistory':'No command sent yet','con.note':'Commands are relayed by devpanel to the app port on this machine; the PIN is used per request only, never written to disk or logs.',
 'con.need':'PIN and command are both required','con.sending':'Sending...','con.ok':'Sent','con.err':'Relay failed: ','con.noLpc':'host remote debugging is off',
@@ -709,6 +933,7 @@ function applyI18n(){
  if(S)render();
 }
 let S=null,tab='overview',paused=false,detail=null,detailTab='overview';
+let TOKEN=sessionStorage.getItem('dv-token')||'';
 let sortKey='seq',sortDir=-1,onlyErr=false,onlyMatched=false,evKind='',lpcHist=[];
 const F={text:'',method:'',cls:'',min:''};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -719,6 +944,42 @@ function toast(tx){const el=$('toast');el.textContent=tx;el.classList.add('on');
 async function copyText(tx){try{await navigator.clipboard.writeText(tx);return true;}catch(e){}
  const ta=document.createElement('textarea');ta.value=tx;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();
  let ok=false;try{ok=document.execCommand('copy');}catch(e2){}document.body.removeChild(ta);return ok;}
+
+/* 面板令牌：所有 /api/* 请求都带 X-Loyal-Panel-Token；401/429 时弹解锁层 */
+function showAuth(msg){
+ $('authGate').hidden=false;
+ $('authMsg').textContent=msg||'';
+ $('authMsg').className=msg?'':'ok';
+ $('tokState').textContent=t('tok.lock');
+ setTimeout(()=>{const el=$('authToken');if(el&&!el.value)el.focus();},80);
+}
+function hideAuth(){$('authGate').hidden=true;$('authMsg').textContent='';$('tokState').textContent=t('tok.ok');}
+async function api(path,opt={}){
+ opt.headers=Object.assign({},opt.headers||{},{'X-Loyal-Panel-Token':TOKEN});
+ const r=await fetch(path,opt);
+ if(r.status===401){showAuth(t('auth.bad'));}
+ else if(r.status===429){showAuth(t('auth.locked'));}
+ return r;
+}
+async function authCheck(tok,silent){
+ try{
+  const r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok})});
+  if(r.ok){
+   TOKEN=tok;sessionStorage.setItem('dv-token',tok);
+   const j=await r.json();hideAuth();
+   if(!silent)toast(t('auth.ok')+' · '+j.version);
+   return true;
+  }
+  if(!silent)showAuth(r.status===429?t('auth.locked'):t('auth.bad'));
+  else showAuth('');
+ }catch(e){if(!silent)showAuth(e.message);}
+ return false;
+}
+async function unlock(){
+ const v=$('authToken').value.trim();
+ if(!v)return;
+ if(await authCheck(v,false)){$('authToken').value='';poll();}
+}
 const mclass=m=>m==='GET'?'get':m==='POST'?'post':(m==='PUT'||m==='PATCH')?'put':m==='DELETE'?'del':'other';
 const sclass=s=>s>=500?'s5':s>=400?'s4':s>=300?'s3':'s2';
 )JS"
@@ -753,31 +1014,97 @@ function renderOverview(){
  $('sUp').textContent=fmtUp(s.uptime_ms);
  $('sStarted').textContent=S?.started?t('s.started',{t:S.started}):'-';
  const dist=S?.status_dist||[];const tot=dist.reduce((a,b)=>a+b.count,0)||1;
- $('bStatus').innerHTML=dist.length?dist.map(d=>`<div class="bar"><span class="t st s${String(d.code)[0]}">${d.code}</span>
-  <div class="track"><div class="fill" style="width:${Math.max(2,d.count/tot*100)}%"></div></div><span class="n">${d.count}</span></div>`).join(''):'<div class="dim">'+t('empty.data')+'</div>';
+ $('latSub').textContent=`avg ${fmtMs(s.avg_ms)} · p95 ${fmtMs(s.p95_ms)} · max ${fmtMs(s.max_ms)}`;
+ $('qpsSub').textContent=`now ${(s.qps??0).toFixed(2)} req/s · peak ${qpsPeak(S?.qps_series||[])} req/s`;
+ $('lgStatus').innerHTML=dist.length?dist.map(d=>`<span><i style="background:${statusColor(d.code)}"></i>${d.code} <b>${d.count}</b> · ${(d.count/tot*100).toFixed(0)}%</span>`).join(''):'<span class="dim">'+t('empty.data')+'</span>';
  const top=(S?.top_routes||[]).slice(0,8);const tmax=Math.max(1,...top.map(x=>x.count));
  $('bTop').innerHTML=top.length?top.map(x=>`<div class="bar"><span class="t mono" title="${esc(x.route)}" style="overflow:hidden;text-overflow:ellipsis">${esc(x.route)}</span>
   <div class="track"><div class="fill" style="width:${Math.max(3,x.count/tmax*100)}%"></div></div><span class="n">${x.count} · ${fmtMs(x.avg_ms)}</span></div>`).join(''):'<div class="dim">'+t('empty.data')+'</div>';
  const md=S?.method_dist||[];const mmax=Math.max(1,...md.map(m=>m.count));
  $('bMethods').innerHTML=md.length?md.map(m=>`<div class="bar"><span class="t">${esc(m.method)}</span>
   <div class="track"><div class="fill" style="width:${Math.max(3,m.count/mmax*100)}%"></div></div><span class="n">${m.count}</span></div>`).join(''):'<div class="dim">'+t('empty.data')+'</div>';
- drawChart(S?.timeline||[]);
+ drawLatency(S?.timeline||[]);
+ drawQps(S?.qps_series||[]);
+ drawStatus(dist);
 }
 
-function drawChart(tl){
- const cv=$('cvLat');if(!cv)return;const dpr=window.devicePixelRatio||1;
- const w=cv.clientWidth||600,h=150;cv.width=w*dpr;cv.height=h*dpr;
- const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
- const cs=getComputedStyle(document.documentElement);
- const dim=cs.getPropertyValue('--dim').trim()||'#94a0bf',line=cs.getPropertyValue('--line').trim();
- g.strokeStyle=line;g.lineWidth=1;
- for(let i=0;i<=4;i++){const y=8+i*(h-24)/4;g.beginPath();g.moveTo(34,y);g.lineTo(w-6,y);g.stroke();}
- if(!tl.length){g.fillStyle=dim;g.font='12px Segoe UI';g.fillText(t('empty.wait'),42,h/2);return;}
- const max=Math.max(1,...tl.map(x=>x.ms));const n=tl.length;const bw=Math.max(1,(w-40)/n);
- tl.forEach((x,i)=>{const bh=(h-24)*Math.min(1,x.ms/max);const px=34+i*bw;const py=h-16-bh;
-  g.fillStyle=x.status>=500?'#ff6b7a':x.status>=400?'#f5b544':'#5b8cff';g.fillRect(px,py,Math.max(1,bw-1),bh);});
- g.fillStyle=dim;g.font='10px Consolas';g.fillText(max.toFixed(1)+'ms',0,14);g.fillText('0',20,h-16);
- g.fillStyle=dim;g.fillText(Math.round(tl[tl.length-1].ms)+'ms',w-44,h-16);
+const cssVar=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const statusColor=c=>c>=500?'#ff6b7a':c>=400?'#f5b544':c>=300?'#3ba7ff':'#31d0aa';
+const qpsPeak=ser=>{const m=Math.max(0,...ser.map(Number));return (m/5).toFixed(2);};
+let LAT=null;
+function prep(id,h){
+ const cv=$(id);if(!cv)return null;const box=cv.parentElement;
+ const w=Math.max(120,box.clientWidth||300),hh=h||box.clientHeight||150;
+ const dpr=window.devicePixelRatio||1;cv.width=Math.round(w*dpr);cv.height=Math.round(hh*dpr);
+ const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,hh);
+ return {g,w,h:hh};
+}
+function drawLatency(tl){
+ const c=prep('cvLat',190);if(!c)return;const {g,w,h}=c;
+ const padL=40,padR=12,padT=12,padB=22,pw=w-padL-padR,ph=h-padT-padB;
+ const dim=cssVar('--dim')||'#94a0bf',line=cssVar('--line')||'rgba(255,255,255,.09)';
+ g.strokeStyle=line;g.lineWidth=1;g.font='10px Consolas';g.fillStyle=dim;
+ const maxRaw=Math.max(1,...tl.map(x=>Number(x.ms)||0));
+ const maxV=maxRaw*1.12;
+ for(let i=0;i<=4;i++){const y=padT+i*ph/4;g.beginPath();g.moveTo(padL,y);g.lineTo(w-padR,y);g.stroke();
+  const v=maxV*(1-i/4);g.fillText(v<10?v.toFixed(1):Math.round(v)+'ms',2,y+3);}
+ if(!tl.length){g.fillStyle=dim;g.font='12px Segoe UI';g.fillText(t('empty.wait'),padL+10,padT+ph/2);LAT=null;return;}
+ const n=tl.length,step=n>1?pw/(n-1):0;
+ const pts=tl.map((x,i)=>({x:padL+(n>1?i*step:pw/2),y:padT+ph*(1-Math.min(1,(Number(x.ms)||0)/maxV)),ms:Number(x.ms)||0,status:Number(x.status)||0,ago:Number(x.ago)||0}));
+ const grad=g.createLinearGradient(0,padT,0,padT+ph);grad.addColorStop(0,'rgba(91,140,255,.34)');grad.addColorStop(1,'rgba(91,140,255,.02)');
+ g.beginPath();g.moveTo(pts[0].x,padT+ph);pts.forEach(p=>g.lineTo(p.x,p.y));g.lineTo(pts[pts.length-1].x,padT+ph);g.closePath();g.fillStyle=grad;g.fill();
+ g.beginPath();pts.forEach((p,i)=>i?g.lineTo(p.x,p.y):g.moveTo(p.x,p.y));g.strokeStyle='#5b8cff';g.lineWidth=2;g.lineJoin='round';g.stroke();
+ const p95=Number(S?.stats?.p95_ms)||0;
+ if(p95>0){const y=padT+ph*(1-Math.min(1,p95/maxV));g.setLineDash([4,4]);g.strokeStyle='rgba(245,181,68,.75)';g.lineWidth=1;
+  g.beginPath();g.moveTo(padL,y);g.lineTo(w-padR,y);g.stroke();g.setLineDash([]);
+  g.fillStyle='#f5b544';g.font='10px Consolas';g.fillText('p95 '+p95.toFixed(1),w-padR-58,y-4);}
+ pts.forEach(p=>{if(p.status>=400){g.beginPath();g.arc(p.x,p.y,2.6,0,Math.PI*2);g.fillStyle=p.status>=500?'#ff6b7a':'#f5b544';g.fill();}});
+ g.fillStyle=dim;g.font='10px Consolas';g.fillText('oldest',padL,h-6);g.fillText('now',w-padR-18,h-6);
+ LAT={pts,padL,padR};
+}
+function drawQps(ser){
+ const c=prep('cvQps',150);if(!c)return;const {g,w,h}=c;
+ const padL=30,padR=8,padT=12,padB=18,pw=w-padL-padR,ph=h-padT-padB;
+ const dim=cssVar('--dim')||'#94a0bf',line=cssVar('--line')||'rgba(255,255,255,.09)';
+ const vals=ser.length?ser.map(Number):[];const peak=vals.length?Math.max(0,...vals)/5:0;
+ const maxV=Math.max(1,peak*1.2);
+ g.strokeStyle=line;g.lineWidth=1;g.font='10px Consolas';g.fillStyle=dim;
+ for(let i=0;i<=3;i++){const y=padT+i*ph/3;g.beginPath();g.moveTo(padL,y);g.lineTo(w-padR,y);g.stroke();}
+ if(!vals.length||peak===0){g.fillStyle=dim;g.font='12px Segoe UI';g.fillText(t('empty.wait'),padL+8,padT+ph/2);return;}
+ const n=vals.length,slot=pw/n,bw=Math.max(2,slot-3);
+ vals.forEach((v,i)=>{const qps=v/5;const bh=ph*Math.min(1,qps/maxV);const x=padL+i*slot+1.5,y=padT+ph-bh;
+  const gr=g.createLinearGradient(0,y,0,padT+ph);gr.addColorStop(0,'#8b5cf6');gr.addColorStop(1,'rgba(91,140,255,.35)');
+  g.fillStyle=gr;const r=Math.min(3,bw/2);g.beginPath();g.moveTo(x,padT+ph);g.lineTo(x,y+r);g.quadraticCurveTo(x,y,x+r,y);g.lineTo(x+bw-r,y);g.quadraticCurveTo(x+bw,y,x+bw,y+r);g.lineTo(x+bw,padT+ph);g.closePath();g.fill();});
+ g.fillStyle=dim;g.fillText('60s',padL,h-5);g.fillText('now',w-padR-18,h-5);
+ g.fillStyle='#8b5cf6';g.font='10px Consolas';g.fillText('peak '+(peak).toFixed(1),padL+2,padT-2);
+}
+function drawStatus(dist){
+ const c=prep('cvStatus',150);if(!c)return;const {g,w,h}=c;
+ const cx=w/2,cy=h/2,r=Math.min(w,h)/2-6,ir=r*0.62;
+ const tot=dist.reduce((a,b)=>a+b.count,0);
+ g.lineWidth=r-ir;
+ if(!tot){g.strokeStyle='rgba(148,160,191,.25)';g.beginPath();g.arc(cx,cy,(r+ir)/2,0,Math.PI*2);g.stroke();}
+ else{
+  let a=-Math.PI/2;
+  dist.forEach(d=>{const frac=d.count/tot;const a2=a+Math.PI*2*frac;
+   g.strokeStyle=statusColor(d.code);g.beginPath();g.arc(cx,cy,(r+ir)/2,a,a2);g.stroke();a=a2;});
+ }
+ g.fillStyle=cssVar('--fg')||'#e8ecf8';g.font='700 20px Segoe UI';g.textAlign='center';g.textBaseline='middle';
+ g.fillText(String(tot),cx,cy-5);
+ g.fillStyle=cssVar('--dim')||'#94a0bf';g.font='10px Segoe UI';g.fillText('requests',cx,cy+14);
+ g.textAlign='start';g.textBaseline='alphabetic';
+}
+function bindLatTip(){
+ const cv=$('cvLat'),tip=$('latTip');if(!cv||!tip)return;
+ cv.addEventListener('mousemove',e=>{
+  if(!LAT||!LAT.pts.length){tip.hidden=true;return;}
+  const rect=cv.getBoundingClientRect();const x=e.clientX-rect.left;
+  let best=LAT.pts[0],bd=1e9;LAT.pts.forEach(p=>{const d=Math.abs(p.x-x);if(d<bd){bd=d;best=p;}});
+  if(bd>24){tip.hidden=true;return;}
+  tip.hidden=false;tip.style.left=best.x+'px';tip.style.top=best.y+'px';
+  tip.textContent='#'+(LAT.pts.indexOf(best)+1)+' · '+fmtMs(best.ms)+' · HTTP '+best.status+' · '+Math.round(best.ago/1000)+'s ago';
+ });
+ cv.addEventListener('mouseleave',()=>{tip.hidden=true;});
 }
 
 function renderRequests(){
@@ -865,7 +1192,7 @@ function renderDetail(){
 
 async function openDetail(id){
  try{
-  const r=await fetch('/api/request?id='+encodeURIComponent(id));
+  const r=await api('/api/request?id='+encodeURIComponent(id));
   detail=await r.json();
   if(detail.error){toast(t('empty.req'));return;}
   detailTab='overview';$('drawer').classList.add('open');renderDetail();
@@ -924,7 +1251,7 @@ async function sendLpc(){
  if(!S||!S.lpc_remote){toast(t('toast.lpcOff'));return;}
  $('lpcState').textContent=t('con.sending');
  try{
-  const r=await fetch('/api/lpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:pin,cmd:cmd})});
+  const r=await api('/api/lpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:pin,cmd:cmd})});
   const j=await r.json();
   if(j.error){$('lpcState').textContent='';$('lpcOut').textContent=t('con.err')+j.error;toast(t('con.err')+j.error);return;}
   $('lpcState').textContent=t('con.status',{s:j.status});
@@ -941,7 +1268,7 @@ async function sendPlu(arg){
  if(!S||!S.debug||!S.lpc_remote){toast(t('toast.lpcOff'));return;}
  $('pluState').textContent=t('plu.sending');
  try{
-  const r=await fetch('/api/plu',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:pin,cmd:cmd})});
+  const r=await api('/api/plu',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:pin,cmd:cmd})});
   const j=await r.json();
   if(j.error){$('pluState').textContent='';$('pluOut').textContent=t('plu.err')+j.error;toast(t('plu.err')+j.error);return;}
   $('pluState').textContent=t('con.status',{s:j.status});
@@ -953,13 +1280,15 @@ async function sendPlu(arg){
 
 async function poll(){
  try{
-  const r=await fetch('/api/state',{cache:'no-store'});
+  const r=await api('/api/state',{cache:'no-store'});
+  if(!r.ok)throw new Error('state '+r.status);
   S=await r.json();
   if(!S.version)throw new Error('bad state');
   render();
  }catch(e){
   $('dDot').className='dot off';$('dTxt').textContent=t('offline');
  }
+ if(!$('authGate').hidden)return;
  if(!paused)setTimeout(poll,Number($('selRate').value)||1000);
 }
 
@@ -968,8 +1297,11 @@ function bind(){
   tab=b.dataset.tab;document.querySelectorAll('nav.tabs button').forEach(x=>x.classList.toggle('active',x===b));render();
  }));
  $('bPause').addEventListener('click',()=>{paused=!paused;$('bPause').textContent=paused?t('btn.resume'):t('btn.pause');$('bPause').classList.toggle('on',paused);if(!paused)poll();});
- $('bTheme').addEventListener('click',()=>{const h=document.documentElement;const n=h.dataset.theme==='light'?'dark':'light';h.dataset.theme=n;localStorage.setItem('dv-theme',n);drawChart(S?.timeline||[]);});
+ $('bTheme').addEventListener('click',()=>{const h=document.documentElement;const n=h.dataset.theme==='light'?'dark':'light';h.dataset.theme=n;localStorage.setItem('dv-theme',n);if(S)renderOverview();});
  $('bLang').addEventListener('click',()=>{lang=lang==='zh'?'en':'zh';localStorage.setItem('dv-lang',lang);applyI18n();});
+ $('authGo').addEventListener('click',unlock);
+ $('authToken').addEventListener('keydown',e=>{if(e.key==='Enter')unlock();});
+ $('tokenPill').addEventListener('click',()=>{$('authToken').value='';showAuth('');});
  $('bOpen').addEventListener('click',()=>{if(S?.host_url)window.open(S.host_url,'_blank');});
  $('fText').addEventListener('input',e=>{F.text=e.target.value;renderRequests();});
  $('fMethod').addEventListener('change',e=>{F.method=e.target.value;renderRequests();});
@@ -995,9 +1327,9 @@ function bind(){
   const csv=[head.join(',')].concat(list.map(r=>head.map(k=>q(k==='matched'?(r.matched?1:0):r[k])).join(','))).join('\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));
   a.download='loyal-requests-'+Date.now()+'.csv';a.click();URL.revokeObjectURL(a.href);toast(t('toast.csv',{n:list.length}));});
- $('bJson').addEventListener('click',()=>{window.open('/api/export','_blank');toast(t('toast.json'));});
- $('bClearReq').addEventListener('click',async()=>{if(!confirm(t('toast.clearReq')))return;await fetch('/api/clear',{method:'POST'});detail=null;$('drawer').classList.remove('open');poll();});
- $('bClearEv').addEventListener('click',async()=>{await fetch('/api/clear-events',{method:'POST'});poll();});
+ $('bJson').addEventListener('click',()=>{window.open('/api/export?token='+encodeURIComponent(TOKEN),'_blank');toast(t('toast.json'));});
+ $('bClearReq').addEventListener('click',async()=>{if(!confirm(t('toast.clearReq')))return;await api('/api/clear',{method:'POST'});detail=null;$('drawer').classList.remove('open');poll();});
+ $('bClearEv').addEventListener('click',async()=>{await api('/api/clear-events',{method:'POST'});poll();});
  $('lpcQuick').addEventListener('click',e=>{const c=e.target.closest('.chip');if(!c)return;$('lpcCmd').value=c.dataset.cmd;$('lpcCmd').focus();});
  $('lpcSend').addEventListener('click',sendLpc);
  $('lpcCmd').addEventListener('keydown',e=>{if(e.key==='Enter')sendLpc();});
@@ -1008,9 +1340,17 @@ function bind(){
  $('pluClear').addEventListener('click',()=>{$('pluOut').textContent='-';$('pluState').textContent='';});
  $('pluQuick').addEventListener('click',e=>{const c=e.target.closest('.chip');if(!c)return;$('pluCmd').value=c.dataset.pcmd;sendPlu(c.dataset.pcmd);});
  document.addEventListener('keydown',e=>{if(e.key==='Escape')$('drawer').classList.remove('open');});
+ bindLatTip();
 }
 document.documentElement.dataset.theme=localStorage.getItem('dv-theme')||'dark';
-applyI18n();bind();poll();
+window.addEventListener('resize',()=>{clearTimeout(window._rt);window._rt=setTimeout(()=>{if(S)renderOverview();},160);});
+applyI18n();bind();
+(async()=>{
+ const qt=new URLSearchParams(location.search).get('token');
+ if(qt){TOKEN=qt;sessionStorage.setItem('dv-token',qt);history.replaceState(null,'',location.pathname);}
+ if(TOKEN&&await authCheck(TOKEN,true))poll();
+ else if(!TOKEN)showAuth('');
+})();
 )JS";
     /* ---- state serialization ---- */
     std::string build_state_json()
@@ -1043,6 +1383,25 @@ applyI18n();bind();poll();
         j += ",\"reloads\":" + jnum(st.reloads);
         j += ",\"rows\":" + jnum(st.row_count);
         j += "}";
+
+        long long cur = now_ms();
+        /* 最近 60 秒按 5 秒分桶，给面板画吞吐图 */
+        j += ",\"qps_series\":[";
+        for (int b = 11; b >= 0; --b)
+        {
+            long long hi = cur - (long long)b * 5000;
+            long long lo = hi - 5000;
+            long long cnt = 0;
+            for (long long t : g_qps_marks)
+            {
+                if (t >= lo && t < hi)
+                    cnt++;
+            }
+            if (b != 11)
+                j += ",";
+            j += std::to_string(cnt);
+        }
+        j += "]";
 
         /* 状态分布 */
         long long dist[6] = {0, 0, 0, 0, 0, 0};
@@ -1208,7 +1567,9 @@ applyI18n();bind();poll();
             if (!tf)
                 j += ",";
             tf = false;
-            j += "{\"ms\":" + jnum((long long)(s.dur_us / 1000)) + ",\"status\":" + jnum(s.status) + "}";
+            j += "{\"ms\":" + jnum((long long)(s.dur_us / 1000)) +
+                 ",\"status\":" + jnum(s.status) +
+                 ",\"ago\":" + jnum(cur - s.at_ms) + "}";
         }
         j += "]";
 
@@ -1327,10 +1688,15 @@ applyI18n();bind();poll();
     void send_response(SOCKET s, int code, const char *reason, const std::string &ctype,
                        const std::string &body, const std::string &extra = std::string())
     {
-        char head[512];
+        char head[2048];
         std::snprintf(head, sizeof(head),
                       "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-                      "Cache-Control: no-store\r\nConnection: close\r\n%s\r\n",
+                      "Cache-Control: no-store\r\nConnection: close\r\n"
+                      "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+                      "Referrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n"
+                      "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                      "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+                      "frame-ancestors 'none'; base-uri 'none'\r\n%s\r\n",
                       code, reason, ctype.c_str(), body.size(), extra.c_str());
         send_all(s, std::string(head) + body);
     }
@@ -1522,8 +1888,13 @@ applyI18n();bind();poll();
         return out_status > 0;
     }
 
-    void handle_client(SOCKET client)
+    void handle_client(SOCKET client, std::string peer)
     {
+        auto done = [&]()
+        {
+            shutdown(client, SD_SEND);
+            closesocket(client);
+        };
         std::string req;
         char buf[4096];
         size_t total = 0;
@@ -1564,7 +1935,56 @@ applyI18n();bind();poll();
         size_t body_pos = req.find("\r\n\r\n");
         std::string body = body_pos == std::string::npos ? std::string() : req.substr(body_pos + 4);
 
-        if (path == "/api/state")
+        /* 所有 /api/* 都要面板令牌（/api/auth 是唯一计数失败次数的入口）。
+         * 连续 5 次错误按来源 IP 锁 60 秒，和宿主 LPC 的策略一致。 */
+        bool is_api = path.rfind("/api/", 0) == 0;
+        if (is_api && path != "/api/auth")
+        {
+            std::string supplied = header_value(req, "X-Loyal-Panel-Token");
+            if (supplied.empty())
+                supplied = query_param(target, "token");
+            AuthResult ar = check_panel_token(peer, supplied, false);
+            if (ar == AUTH_LOCKED)
+            {
+                send_response(client, 429, "Too Many Requests", "application/json; charset=utf-8",
+                              "{\"error\":\"too many invalid panel tokens; locked for 60 seconds\"}",
+                              "Retry-After: 60\r\n");
+                done();
+                return;
+            }
+            if (ar != AUTH_OK)
+            {
+                send_response(client, 401, "Unauthorized", "application/json; charset=utf-8",
+                              "{\"error\":\"panel token required\"}");
+                done();
+                return;
+            }
+        }
+
+        if (path == "/api/auth" && method == "POST")
+        {
+            std::string supplied = json_string_field(body, "token");
+            AuthResult ar = check_panel_token(peer, supplied, true);
+            if (ar == AUTH_LOCKED)
+            {
+                send_response(client, 429, "Too Many Requests", "application/json; charset=utf-8",
+                              "{\"error\":\"too many invalid panel tokens; locked for 60 seconds\"}",
+                              "Retry-After: 60\r\n");
+            }
+            else if (ar != AUTH_OK)
+            {
+                send_response(client, 401, "Unauthorized", "application/json; charset=utf-8",
+                              "{\"error\":\"invalid panel token\"}");
+            }
+            else
+            {
+                std::string j = "{\"ok\":true,\"version\":" + jstr(g_info.version) +
+                                ",\"panel_bind\":" + jstr(g_bind) +
+                                ",\"panel_port\":" + jnum(g_port) + "}";
+                send_response(client, 200, "OK", "application/json; charset=utf-8", j);
+            }
+        }
+        else if (path == "/api/state")
         {
             send_response(client, 200, "OK", "application/json; charset=utf-8", build_state_json());
         }
@@ -1697,8 +2117,7 @@ applyI18n();bind();poll();
             send_response(client, 404, "Not Found", "application/json; charset=utf-8",
                           "{\"error\":\"not found\"}");
         }
-        shutdown(client, SD_SEND);
-        closesocket(client);
+        done();
     }
 
     void serve_loop(SOCKET listen_sock, int gen)
@@ -1716,7 +2135,9 @@ applyI18n();bind();poll();
                 Sleep(20);
                 continue;
             }
-            std::thread(handle_client, c).detach();
+            char ipbuf[64] = {0};
+            inet_ntop(AF_INET, &addr.sin_addr, ipbuf, sizeof(ipbuf));
+            std::thread(handle_client, c, std::string(ipbuf)).detach();
         }
         closesocket(listen_sock);
         g_loop_alive.store(false);
@@ -1912,11 +2333,13 @@ LOYAL_PLUGIN_EXPORT int loyal_plugin_init(const loyal_host_api_t *host)
 
     g_running.store(true);
     start_loop(s);
+    rotate_panel_token();
+    print_token_banner(false);
 
     char msg[256];
     std::snprintf(msg, sizeof(msg),
-                  "devpanel ready: GUI debugging at http://127.0.0.1:%d/ (gate opens when the host reports loyal.debug:on)",
-                  g_port);
+                  "devpanel ready on %s (token required; gate opens when the host reports loyal.debug:on)",
+                  panel_url().c_str());
     log_line(0, msg);
     if (g_bind != "127.0.0.1")
         log_line(1, "devpanel: listening on " + g_bind + ":" + std::to_string(g_port) +
@@ -1947,7 +2370,7 @@ LOYAL_PLUGIN_EXPORT int loyal_plugin_on_command(const char *cmd, char *out_buf,
 
     if (c == "devpanel.ping")
     {
-        std::snprintf(out_buf, out_size, "pong from devpanel 1.5.0");
+        std::snprintf(out_buf, out_size, "pong from devpanel 1.6.0");
         return 1;
     }
     if (c == "devpanel.status")
@@ -1961,6 +2384,22 @@ LOYAL_PLUGIN_EXPORT int loyal_plugin_on_command(const char *cmd, char *out_buf,
                       "devpanel: debug=%s lpc_remote=%s bind=%s:%d requests=%lld",
                       g_debug.load() ? "on" : "off", g_lpc_remote.load() ? "on" : "off",
                       g_bind.c_str(), g_port, reqs);
+        return 1;
+    }
+    if (c == "devpanel.token")
+    {
+        std::snprintf(out_buf, out_size, "panel token: %s (full value only in the terminal)",
+                      panel_token_masked().c_str());
+        return 1;
+    }
+    if (c == "devpanel.token:rotate")
+    {
+        std::string nt = rotate_panel_token();
+        print_token_banner(true);
+        log_line(1, "devpanel: panel token rotated -> " + token_display(nt));
+        std::snprintf(out_buf, out_size,
+                      "panel token rotated: %s (also printed in the terminal; unlock the panel again)",
+                      token_display(nt).c_str());
         return 1;
     }
     if (c == "devpanel.remote:on")
@@ -2153,6 +2592,9 @@ LOYAL_PLUGIN_EXPORT void on_debug_event(const loyal_debug_event_t *ev)
     }
     LOYAL_PLUGIN_END
 }
+
+
+
 
 
 

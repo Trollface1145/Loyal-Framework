@@ -43,10 +43,19 @@ include\Loyal.exe run include\app.loyal
 ```
 
 ```
-[Plugin] loaded backend "devpanel" v1.5.0 (devpanel.dll)
-[Plugin] [devpanel] devpanel ready: GUI debugging at http://127.0.0.1:8140/ (gate opens when the host reports loyal.debug:on)
+[Plugin] loaded backend "devpanel" v1.6.0 (devpanel.dll)
+[Plugin] [devpanel]
+  +---------------------------------------------------------+
+  | LOYAL DEVPANEL  READY                                   |
+  | URL   : http://127.0.0.1:8140/                          |
+  | TOKEN : abcd-ef01-2345-6789-abcd-ef01-2345-6789        |
+  | needed by every /api request; rotates on restart        |
+  +---------------------------------------------------------+
 [Plugin] [devpanel] devpanel gate: on (capturing)
 ```
+
+The `TOKEN` line is the **panel token** (paste it into the browser unlock screen); the app's
+Debugger PIN is a separate yellow banner printed by the host.
 
 ---
 
@@ -334,10 +343,22 @@ loopback-only listener.
 
 **How to open it**
 
-1. Start Loyal. The terminal prints
-   `[devpanel] devpanel ready: GUI debugging at http://127.0.0.1:8140/`.
-2. Open that URL in a browser (or set `LOYAL_DEVPANEL_OPEN=1`).
+1. Start Loyal. The terminal prints a boxed panel URL and **`PANEL TOKEN`**
+   (default `http://127.0.0.1:8140/`).
+2. Open that URL in a browser and paste the token into the unlock screen (or set
+   `LOYAL_DEVPANEL_OPEN=1` to open the browser, then unlock).
 3. The header shows the app address (e.g. `127.0.0.1:8100`) and a "打开应用" button.
+
+**Panel token (1.6.0)**
+
+Every start generates a new 128-bit token and prints it in a yellow terminal box. The page
+keeps it in `sessionStorage` per tab and sends `X-Loyal-Panel-Token` on every `/api/*` call
+(`/api/auth` exchanges it; direct downloads may use `?token=`). Requests without or with an
+old token get `401` and can neither read traffic nor send commands. Five wrong submissions
+from one client lock that client for 60 seconds; `devpanel.token:rotate` issues a new token,
+clears the lock and invalidates every open page. The full token is never embedded in the HTML,
+never written to disk and is **not** the Debugger PIN. Responses also set `no-store`, `nosniff`,
+`X-Frame-Options: DENY` and a same-origin CSP.
 
 **Why nothing shows up without `loyal.debug:on`**
 
@@ -350,8 +371,9 @@ accidental data collection.
 **Features**
 
 - Overview: totals, error rate, avg / P50 / P95 / max latency, 60 s QPS, traffic, route and
-  reload counters, uptime, latency sparkline chart, status-class and method distributions,
-  busiest routes.
+  reload counters, uptime, plus a compact chart grid: latency line/area with a P95 reference
+  line and hover details, 60 s QPS bars, status donut, method bars. Each canvas is capped at a
+  readable width instead of stretching to the window edge.
 - Requests: raw path with query string, method badge, status, ms, bytes, matched route;
   filter by text / method / status class / minimum duration / errors-only / matched-only;
   sortable columns; click a row for a detail drawer.
@@ -390,7 +412,7 @@ The fifth tab sends LPC commands from the browser:
   `jump:"/"`; the command box also accepts any free-form LPC command, and history keeps the
   last entries in the page.
 
-**Plugin quick commands (since 1.5.0)**
+**Plugin quick commands (since 1.6.0)**
 
 The Console tab also has a **plugin quick command** box. It posts `{"pin","cmd"}` to
 `POST /api/plu`, which wraps the text as `_plu"..."` and relays it to the app's
@@ -405,6 +427,8 @@ devpanel itself exports `loyal_plugin_on_command` with:
 | --- | --- |
 | `devpanel.status` | debug/lpc_remote flags, current bind address and port, captured request count |
 | `devpanel.ping` | liveness probe |
+| `devpanel.token` | show the panel token masked (`abcd...wxyz`); the full value stays in the terminal |
+| `devpanel.token:rotate` | issue a new token (returned in the reply and printed), clear the 60 s auth lock, invalidate open pages |
 | `devpanel.remote:on` | rebind the panel socket to `0.0.0.0:8140` so other hosts can open it; refused unless `loyal.debug:on` |
 | `devpanel.remote:off` | rebind back to `127.0.0.1:8140` |
 | `devpanel.bind:<ipv4>` | rebind to any explicit IPv4 address on the same port; invalid input is rejected |
@@ -419,12 +443,13 @@ Their side effects and security consequences are that developer's responsibility
 authenticates, dispatches, isolates failures and writes audit lines. Load only plugins you
 compiled yourself.
 
-**Endpoints** (all loopback, all `no-store`)
+**Endpoints** (all loopback, all `no-store`; every `/api/*` except `/api/auth` requires the panel token)
 
 | endpoint | method | purpose |
 | --- | --- | --- |
-| `/` | GET | the panel |
-| `/api/state` | GET | stats, routes, recent rows (metadata only), events, timeline, `debug` / `lpc_remote` / `panel_bind` |
+| `/` | GET | the panel (token is entered in the page) |
+| `/api/auth` | POST | `{"token":"..."}` → `{ok:true}`; counts wrong attempts (5 → 60 s lock) |
+| `/api/state` | GET | stats, routes, recent rows (metadata only), events, timeline with age, 5 s QPS buckets, `debug` / `lpc_remote` / `panel_bind` |
 | `/api/request?id=N` | GET | one request with headers, bodies and generated `curl` |
 | `/api/lpc` | POST | relay one LPC command to the app port (`{"pin","cmd"}`) |
 | `/api/plu` | POST | relay one plugin quick command to `/__loyal/plu` (`{"pin","cmd"}`, `_plu` optional) |
@@ -454,10 +479,13 @@ the UI.
 | `missing export` | forgot `loyal_plugin_info` / `loyal_plugin_init` / `loyal_plugin_shutdown`, or they are C++-mangled — use `LOYAL_PLUGIN_EXPORT` |
 | plugin loads, no logs | `.loyal` has no `loyal.debug:on`; the host reports `(debug off)` |
 | devpanel page says locked | same as above; add `loyal.debug:on` and restart |
+| devpanel asks for a token / API returns 401 | paste the `PANEL TOKEN` printed in the startup box; it changes on every restart |
+| panel token rejected with 429 | 5 wrong attempts locked that client for 60 s; wait, or run `devpanel.token:rotate` (which also prints a fresh token) |
 | Console tab only shows a notice | add top-level `loyal.debug.onlyport:off` **and** `loyal.debug:on`, then restart |
 | `POST /api/lpc` returns 502 | the app port is not reachable (server stopped or `servers:` port changed) |
 | port 8140 busy | set `LOYAL_DEVPANEL_PORT=8141` |
 | need the panel from another machine | `LOYAL_DEVPANEL_BIND=0.0.0.0` (keep the PIN secret) |
+
 
 
 

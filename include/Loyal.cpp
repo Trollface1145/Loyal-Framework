@@ -14,7 +14,7 @@
 void print_usage()
 {
     std::cout << "====================================\n";
-    std::cout << "  Loyal Version: 1.8.014 Build 00 261216 Alpha\n";
+    std::cout << "  Loyal Version: 1.19.0-Build 01-20261227-Beta\n";
     std::cout << "====================================\n";
     std::cout << "Usage:\n";
     std::cout << "  loyal run <app.loyal> [port:1234] [--host 0.0.0.0]\n";
@@ -59,7 +59,7 @@ int main(int argc, char *argv[])
 
     if (command == "version")
     {
-        std::cout << "Loyal Version: 1.8.014 Build 00 261216 Alpha" << std::endl;
+        std::cout << "Loyal Version: 1.19.0-Build 01-20261227-Beta" << std::endl;
         return 0;
     }
 
@@ -257,7 +257,7 @@ int main(int argc, char *argv[])
         std::cout << "SECURITY WARNING: Loyal can execute arbitrary C++ code on your device. When using Loyal Post Command for debugging, please pay attention to your environment's safety." << std::endl;
         SetConsoleTextAttribute(hCon, FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
 
-        std::cout << "Loyal Version: 1.8.014 Build 00 261216 Alpha" << std::endl;
+        std::cout << "Loyal Version: 1.19.0-Build 01-20261227-Beta" << std::endl;
         std::cout << "Bind: " << bind_addr << ":" << final_port << std::endl;
         std::cout << "URL: http://" << bind_addr << ":" << final_port << std::endl;
         std::cout << "Press CTRL+C to quit" << std::endl;

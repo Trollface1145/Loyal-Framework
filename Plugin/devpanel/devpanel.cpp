@@ -108,7 +108,9 @@ namespace
     long long g_errors = 0;
     unsigned long long g_bytes_total = 0;
     long long g_reloads = 0;
-    long long g_routes_at = 0;
+    /* 两套计时：服务从 SERVER_START 起算，面板从插件 init 起算 */
+    long long g_panel_start_ms = 0;
+    long long g_service_start_ms = 0;
     std::deque<long long> g_qps_marks;
 
     std::atomic<bool> g_debug{false};
@@ -120,7 +122,8 @@ namespace
     std::atomic<int> g_listen_gen{0};
     std::atomic<bool> g_loop_alive{false};
     std::mutex g_rebind_mutex;
-    std::string g_started;
+    std::string g_started;          /* 面板启动的墙钟时间 */
+    std::string g_service_started;  /* 宿主 SERVER_START 的墙钟时间 */
     std::string g_host = "127.0.0.1:8100";
     int g_port = 8140;
 
@@ -405,7 +408,8 @@ namespace
         unsigned long long bytes = 0;
         size_t routes = 0;
         long long reloads = 0;
-        long long uptime_ms = 0;
+        long long uptime_ms = 0;        /* 服务运行时长；尚未收到 SERVER_START 时回退面板时长 */
+        long long panel_uptime_ms = 0;  /* 面板自身运行时长 */
         long long row_count = 0;
     };
 
@@ -419,8 +423,13 @@ namespace
         s.routes = g_routes.size();
         s.reloads = g_reloads;
         s.row_count = (long long)g_rows.size();
-        if (g_routes_at)
-            s.uptime_ms = now_ms() - g_routes_at;
+        const long long t = now_ms();
+        if (g_panel_start_ms)
+            s.panel_uptime_ms = t > g_panel_start_ms ? t - g_panel_start_ms : 0;
+        if (g_service_start_ms)
+            s.uptime_ms = t > g_service_start_ms ? t - g_service_start_ms : 0;
+        else
+            s.uptime_ms = s.panel_uptime_ms;
         std::vector<double> ms;
         ms.reserve(g_rows.size());
         long long sum = 0;
@@ -697,7 +706,8 @@ footer{margin-top:18px;color:var(--dim);font-size:11px;text-align:center}
     <div class="card"><div class="k" data-i18n="c.qps">QPS (60s)</div><div class="v" id="sQps">0</div><div class="s" data-i18n="c.qps.s">当前吞吐</div></div>
     <div class="card"><div class="k" data-i18n="c.bytes">流量</div><div class="v" id="sBytes">0</div><div class="s" data-i18n="c.bytes.s">响应字节</div></div>
     <div class="card"><div class="k" data-i18n="c.routes">路由 / 热重载</div><div class="v" id="sRoutes">0</div><div class="s" id="sReload">-</div></div>
-    <div class="card"><div class="k" data-i18n="c.uptime">运行时长</div><div class="v" id="sUp">0</div><div class="s" id="sStarted">-</div></div>
+    <div class="card"><div class="k" data-i18n="c.service">服务运行时长</div><div class="v" id="sUp">0</div><div class="s" id="sStarted">-</div></div>
+    <div class="card"><div class="k" data-i18n="c.panel">面板运行时长</div><div class="v" id="sPUp">0</div><div class="s" id="sPStarted">-</div></div>
   </div>
   <div class="charts">
     <div class="panel chart wide">
@@ -844,7 +854,7 @@ zh:{'dbg.on':'调试已开启','dbg.off':'调试未开启','pill.plugin':'插件
 'btn.pause':'暂停','btn.resume':'继续','btn.theme':'主题','btn.open':'打开应用',
 'tab.overview':'概览','tab.requests':'请求','tab.routes':'路由','tab.events':'事件','tab.console':'调试命令',
 'c.total':'总请求','c.errors':'错误','c.avg':'平均 / P50','c.p95':'P95 / 最大','c.qps':'QPS (60s)','c.qps.s':'当前吞吐',
-'c.bytes':'流量','c.bytes.s':'响应字节','c.routes':'路由 / 热重载','c.uptime':'运行时长',
+'c.bytes':'流量','c.bytes.s':'响应字节','c.routes':'路由 / 热重载','c.service':'服务运行时长','c.panel':'面板运行时长',
 'h.latency':'延迟曲线（ms，最近 180 个请求）','h.qps':'吞吐（QPS，最近 60 秒）','h.status':'状态分布','h.top':'请求最多的路由','h.methods':'方法分布',
 'f.filter':'过滤 path / 路由 / IP','f.allMethods':'全部方法','f.allStatus':'全部状态','f.minms':'最小 ms',
 'f.errors':'只看错误','f.matched':'只看命中路由','f.csv':'导出 CSV','f.json':'导出 JSON','f.clear':'清空请求',
@@ -853,7 +863,7 @@ zh:{'dbg.on':'调试已开启','dbg.off':'调试未开启','pill.plugin':'插件
 'th.hits':'命中','th.avg':'平均 ms','th.p95':'P95 ms','th.err':'错误','th.kind':'类型','th.msg':'内容',
 'empty.req':'暂无请求','empty.route':'路由表为空','empty.ev':'暂无事件','empty.data':'暂无数据','empty.wait':'等待请求...',
 's.rows':'窗口 {n} 条','s.fail':'{p}% 失败率','s.nofail':'无失败','s.p50':'P50 {v}','s.max':'最大 {v}','s.reload':'重载 {n} 次',
-'s.started':'启动于 {t}','s.events':'{n} 条','s.host':'应用 {h} · 面板 :{p}',
+'s.started':'服务启动于 {t}','s.panel.started':'面板启动于 {t}','s.events':'{n} 条','s.host':'应用 {h} · 面板 :{p}',
 'lock.title':'调试未启用','lock.p1':'devpanel 只在 loyal.debug:on 存在时采集数据；当前宿主报告调试已关闭，所以没有任何请求被记录。',
 'lock.p2':'在 .loyal 顶层加一行 loyal.debug:on，重启 Loyal 后刷新本页即可。',
 'lock.p3':'关闭状态下钩子直接返回，不缓存、不统计，生产运行没有额外开销。',
@@ -887,7 +897,7 @@ en:{'dbg.on':'Debugging enabled','dbg.off':'Debugging off','pill.plugin':'Plugin
 'btn.pause':'Pause','btn.resume':'Resume','btn.theme':'Theme','btn.open':'Open app',
 'tab.overview':'Overview','tab.requests':'Requests','tab.routes':'Routes','tab.events':'Events','tab.console':'Console',
 'c.total':'Requests','c.errors':'Errors','c.avg':'Avg / P50','c.p95':'P95 / Max','c.qps':'QPS (60s)','c.qps.s':'current throughput',
-'c.bytes':'Traffic','c.bytes.s':'response bytes','c.routes':'Routes / reloads','c.uptime':'Uptime',
+'c.bytes':'Traffic','c.bytes.s':'response bytes','c.routes':'Routes / reloads','c.service':'Service uptime','c.panel':'Panel uptime',
 'h.latency':'Latency (ms, last 180 requests)','h.qps':'Throughput (QPS, last 60s)','h.status':'Status distribution','h.top':'Busiest routes','h.methods':'Methods',
 'f.filter':'Filter path / route / IP','f.allMethods':'All methods','f.allStatus':'All status','f.minms':'Min ms',
 'f.errors':'Errors only','f.matched':'Matched only','f.csv':'Export CSV','f.json':'Export JSON','f.clear':'Clear requests',
@@ -896,7 +906,7 @@ en:{'dbg.on':'Debugging enabled','dbg.off':'Debugging off','pill.plugin':'Plugin
 'th.hits':'Hits','th.avg':'Avg ms','th.p95':'P95 ms','th.err':'Errors','th.kind':'Kind','th.msg':'Message',
 'empty.req':'No requests yet','empty.route':'Route table is empty','empty.ev':'No events yet','empty.data':'No data','empty.wait':'Waiting for requests...',
 's.rows':'{n} in window','s.fail':'{p}% failed','s.nofail':'no failures','s.p50':'P50 {v}','s.max':'max {v}','s.reload':'{n} reload(s)',
-'s.started':'started at {t}','s.events':'{n} event(s)','s.host':'App {h} · Panel :{p}',
+'s.started':'service started at {t}','s.panel.started':'panel started at {t}','s.events':'{n} event(s)','s.host':'App {h} · Panel :{p}',
 'lock.title':'Debugging is disabled','lock.p1':'devpanel only captures when loyal.debug:on is present; the host reports debugging off, so nothing is recorded.',
 'lock.p2':'Add a top-level loyal.debug:on line to .loyal, restart Loyal and reload this page.',
 'lock.p3':'While disabled the hooks return immediately: no buffering, no stats, no overhead in production.',
@@ -939,7 +949,7 @@ const F={text:'',method:'',cls:'',min:''};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtBytes=n=>{n=Number(n)||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(2)+' MB';return (n/1073741824).toFixed(2)+' GB';};
 const fmtMs=v=>{v=Number(v)||0;return v<10?v.toFixed(2):v<1000?v.toFixed(1):(v/1000).toFixed(2)+'s';};
-const fmtUp=ms=>{ms=Number(ms)||0;const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60);return h?h+'h '+(m%60)+'m':m?m+'m '+(s%60)+'s':s+'s';};
+const fmtUp=ms=>{ms=Number(ms)||0;const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60),d=Math.floor(h/24);return d?d+'d '+(h%24)+'h':h?h+'h '+(m%60)+'m':m?m+'m '+(s%60)+'s':s+'s';};
 function toast(tx){const el=$('toast');el.textContent=tx;el.classList.add('on');clearTimeout(window._tt);window._tt=setTimeout(()=>el.classList.remove('on'),1800);}
 async function copyText(tx){try{await navigator.clipboard.writeText(tx);return true;}catch(e){}
  const ta=document.createElement('textarea');ta.value=tx;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();
@@ -1011,8 +1021,10 @@ function renderOverview(){
  $('sBytes').textContent=fmtBytes(s.bytes);
  $('sRoutes').textContent=s.routes??0;
  $('sReload').textContent=t('s.reload',{n:s.reloads??0});
- $('sUp').textContent=fmtUp(s.uptime_ms);
- $('sStarted').textContent=S?.started?t('s.started',{t:S.started}):'-';
+ $('sUp').textContent=fmtUp(S?.uptime_ms??0);
+ $('sStarted').textContent=S?.service_started?t('s.started',{t:S.service_started}):'-';
+ $('sPUp').textContent=fmtUp(S?.panel_uptime_ms??S?.uptime_ms??0);
+ $('sPStarted').textContent=S?.panel_started?t('s.panel.started',{t:S.panel_started}):'-';
  const dist=S?.status_dist||[];const tot=dist.reduce((a,b)=>a+b.count,0)||1;
  $('latSub').textContent=`avg ${fmtMs(s.avg_ms)} · p95 ${fmtMs(s.p95_ms)} · max ${fmtMs(s.max_ms)}`;
  $('qpsSub').textContent=`now ${(s.qps??0).toFixed(2)} req/s · peak ${qpsPeak(S?.qps_series||[])} req/s`;
@@ -1369,8 +1381,11 @@ applyI18n();bind();
         j += ",\"lpc_remote\":" + std::string(g_lpc_remote.load() ? "true" : "false");
         j += ",\"panel_bind\":" + jstr(g_bind);
         j += ",\"started\":" + jstr(g_started);
+        j += ",\"service_started\":" + jstr(g_service_started);
+        j += ",\"panel_started\":" + jstr(g_started);
         j += ",\"now\":" + jstr(now_text());
         j += ",\"uptime_ms\":" + jnum(st.uptime_ms);
+        j += ",\"panel_uptime_ms\":" + jnum(st.panel_uptime_ms);
         j += ",\"stats\":{";
         j += "\"total\":" + jnum(st.total) + ",\"errors\":" + jnum(st.errors);
         j += ",\"avg_ms\":" + jms(st.avg_ms);
@@ -2244,7 +2259,6 @@ applyI18n();bind();
                 continue;
             g_routes.push_back({line.substr(0, sp), line.substr(sp + 1)});
         }
-        g_routes_at = now_ms();
         std::string txt = "route table loaded: " + std::to_string(g_routes.size()) + " entry(ies)";
         log_line(0, txt);
         push_event_locked("routes", txt);
@@ -2275,6 +2289,9 @@ LOYAL_PLUGIN_EXPORT int loyal_plugin_init(const loyal_host_api_t *host)
 {
     LOYAL_PLUGIN_BEGIN
     g_api = host;
+    g_panel_start_ms = now_ms();
+    g_service_start_ms = 0;
+    g_service_started.clear();
     g_started = now_text();
 
     const char *port_env = std::getenv("LOYAL_DEVPANEL_PORT");
@@ -2569,7 +2586,8 @@ LOYAL_PLUGIN_EXPORT void on_debug_event(const loyal_debug_event_t *ev)
             g_host = sp == std::string::npos ? rest : rest.substr(0, sp);
         }
         std::lock_guard<std::mutex> lk(g_mutex);
-        g_routes_at = now_ms();
+        g_service_start_ms = now_ms();
+        g_service_started = now_text();
         push_event_locked("server", msg);
         log_line(0, on ? "devpanel gate: on (capturing)" : "devpanel gate: off (add loyal.debug:on)");
         return;

@@ -371,7 +371,7 @@ accidental data collection.
 **Features**
 
 - Overview: totals, error rate, avg / P50 / P95 / max latency, 60 s QPS, traffic, route and
-  reload counters, uptime, plus a compact chart grid: latency line/area with a P95 reference
+  reload counters, service uptime and panel uptime (each with its start time), plus a compact chart grid: latency line/area with a P95 reference
   line and hover details, 60 s QPS bars, status donut, method bars. Each canvas is capped at a
   readable width instead of stretching to the window edge.
 - Requests: raw path with query string, method badge, status, ms, bytes, matched route;
@@ -449,7 +449,7 @@ compiled yourself.
 | --- | --- | --- |
 | `/` | GET | the panel (token is entered in the page) |
 | `/api/auth` | POST | `{"token":"..."}` → `{ok:true}`; counts wrong attempts (5 → 60 s lock) |
-| `/api/state` | GET | stats, routes, recent rows (metadata only), events, timeline with age, 5 s QPS buckets, `debug` / `lpc_remote` / `panel_bind` |
+| `/api/state` | GET | stats, routes, recent rows (metadata only), events, timeline with age, 5 s QPS buckets, `debug` / `lpc_remote` / `panel_bind`, service/panel uptime and their start times |
 | `/api/request?id=N` | GET | one request with headers, bodies and generated `curl` |
 | `/api/lpc` | POST | relay one LPC command to the app port (`{"pin","cmd"}`) |
 | `/api/plu` | POST | relay one plugin quick command to `/__loyal/plu` (`{"pin","cmd"}`, `_plu` optional) |

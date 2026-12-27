@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -21,6 +21,7 @@
 #include "loyal_parser.hpp"
 #include "loyal_cpp_engine.hpp"
 #include "loyal_threadpool.hpp"
+#include "loyal/plugin_manager.hpp"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -69,7 +70,7 @@ namespace loyal
                 dst += ' ';
             else if (src[i] == '%' && i + 2 < src.length())
             {
-                int val;
+                int val = 0;
                 std::istringstream is(src.substr(i + 1, 2));
                 if (is >> std::hex >> val)
                 {
@@ -279,21 +280,58 @@ namespace loyal
         return ss.str();
     }
 
+    inline std::string trim_copy_http(const std::string &s)
+    {
+        size_t a = s.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos)
+            return std::string();
+        size_t b = s.find_last_not_of(" \t\r\n");
+        return s.substr(a, b - a + 1);
+    }
+
+    /* 去掉 _plu"..." 包装（面板/LPC 都允许带或不带），返回裸命令文本 */
+    inline std::string normalize_plugin_command(const std::string &raw)
+    {
+        std::string s = trim_copy_http(raw);
+        if (s.rfind("_plu", 0) == 0)
+        {
+            size_t q1 = s.find('"');
+            if (q1 != std::string::npos)
+            {
+                size_t q2 = s.find_last_of('"');
+                if (q2 > q1)
+                    return s.substr(q1 + 1, q2 - q1 - 1);
+            }
+            s = trim_copy_http(s.substr(4));
+        }
+        if (s.size() >= 2 && s.front() == '"' && s.back() == '"')
+            s = s.substr(1, s.size() - 2);
+        return s;
+    }
+
     inline bool process_lpc(
         const std::string &client_ip,
         bool debug_mode,
         const std::string &expected_pin,
         const std::string &cmd_val,
         const std::string &supplied_pin,
-        RouteResult &out_res)
+        RouteResult &out_res,
+        PluginManager *plugins = nullptr)
     {
         if (cmd_val.empty() || !debug_mode)
             return false;
 
-        if (client_ip.rfind("127.", 0) != 0)
+        if (g_release_mode.load())
         {
             out_res.status = 403;
-            out_res.body = "LPC denied: loopback only";
+            out_res.body = "LPC disabled: this is a release/package build";
+            return true;
+        }
+
+        if (client_ip.rfind("127.", 0) != 0 && !g_lpc_remote.load())
+        {
+            out_res.status = 403;
+            out_res.body = "LPC denied: loopback only (add loyal.debug.onlyport:off to allow remote, PIN still required)";
             return true;
         }
 
@@ -325,6 +363,58 @@ namespace loyal
         {
             std::lock_guard<std::mutex> lock(g_lpc_mutex);
             g_lpc_fail_count = 0;
+        }
+
+        /* _plu"命令"：插件快捷命令，宿主只鉴权/分发/隔离，不解释语义 */
+        if (cmd_val.rfind("_plu", 0) == 0)
+        {
+            std::string cmd = normalize_plugin_command(cmd_val);
+            if (cmd.empty())
+            {
+                out_res.status = 400;
+                out_res.body = "PLU: empty plugin command";
+                return true;
+            }
+            if (!plugins || !plugins->has_command_plugins())
+            {
+                out_res.status = 404;
+                out_res.body = "PLU: no plugin exposes loyal_plugin_on_command";
+                return true;
+            }
+
+            PluginManager::PluginCommandResult r = plugins->dispatch_command(cmd);
+
+            std::string audit_cmd = cmd.size() > 200 ? cmd.substr(0, 200) + "..." : cmd;
+            std::cout << "[PLU] from " << client_ip << " plugin="
+                      << (r.plugin.empty() ? "-" : r.plugin) << " cmd=\"" << audit_cmd
+                      << "\" result=" << r.status << " (" << r.ms << " ms)" << std::endl;
+            if (plugins)
+                plugins->debug_event(LOYAL_DEBUG_PLUGIN,
+                                     "plu from " + client_ip + " plugin=" +
+                                         (r.plugin.empty() ? "-" : r.plugin) + " cmd=\"" +
+                                         audit_cmd + "\" result=" + r.status);
+
+            if (r.status == "ok")
+            {
+                out_res.status = 200;
+                out_res.body = r.text.empty() ? std::string("PLU: ok") : r.text;
+            }
+            else if (r.status == "timeout")
+            {
+                out_res.status = 504;
+                out_res.body = "PLU: timeout - " + r.text;
+            }
+            else if (r.status == "error" || r.status == "overflow")
+            {
+                out_res.status = 500;
+                out_res.body = "PLU: " + r.status + " - " + r.text;
+            }
+            else
+            {
+                out_res.status = 404;
+                out_res.body = "PLU: no plugin handled \"" + audit_cmd + "\"";
+            }
+            return true;
         }
 
         if (cmd_val == "servers.shutdown")
@@ -385,21 +475,18 @@ namespace loyal
                 out_res.body = val;
                 return true;
             }
-
             if (key == "jump")
             {
                 out_res.status = 302;
                 out_res.redirect_url = val;
                 return true;
             }
-
             if (key == "status")
             {
                 out_res.status = std::stoi(val);
                 out_res.body = "LPC: status set";
                 return true;
             }
-
             if (key == "ban")
             {
                 std::lock_guard<std::mutex> lock(g_ban_mutex);
@@ -408,7 +495,6 @@ namespace loyal
                 out_res.body = "LPC: banned " + val;
                 return true;
             }
-
             if (key == "unban")
             {
                 std::lock_guard<std::mutex> lock(g_ban_mutex);
@@ -417,7 +503,6 @@ namespace loyal
                 out_res.body = "LPC: unbanned " + val;
                 return true;
             }
-
             if (key == "kick")
             {
                 std::lock_guard<std::mutex> lock(g_ban_mutex);
@@ -426,7 +511,6 @@ namespace loyal
                 out_res.body = "LPC: kicked " + val;
                 return true;
             }
-
             if (key == "exc" || key == "system")
             {
                 out_res.status = 200;
@@ -440,31 +524,52 @@ namespace loyal
         return true;
     }
 
-    inline void start_server(int port, bool activity, const std::string &entry_file)
+    inline void start_server(
+        int port,
+        bool activity,
+        const std::string &entry_file,
+        const std::string &bind_addr,
+        PluginManager *plugins = nullptr,
+        const ParseResult *preloaded = nullptr)
     {
         WSADATA wsaData;
         WSAStartup(MAKEWORD(2, 2), &wsaData);
 
         SOCKET serverSocket = socket(AF_INET, SOCK_STREAM, 0);
+        if (serverSocket == INVALID_SOCKET)
+        {
+            std::cerr << "[Error] socket() failed" << std::endl;
+            WSACleanup();
+            return;
+        }
+
         int opt = 1;
         setsockopt(serverSocket, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
 
         sockaddr_in serverAddr{};
         serverAddr.sin_family = AF_INET;
-        serverAddr.sin_addr.s_addr = INADDR_ANY;
         serverAddr.sin_port = htons(port);
+
+        if (inet_pton(AF_INET, bind_addr.c_str(), &serverAddr.sin_addr) != 1)
+        {
+            std::cerr << "[Error] Invalid bind address: " << bind_addr << std::endl;
+            closesocket(serverSocket);
+            WSACleanup();
+            return;
+        }
 
         if (bind(serverSocket, (sockaddr *)&serverAddr, sizeof(serverAddr)) == SOCKET_ERROR)
         {
-            std::cerr << "[Error] Bind failed on port " << port << std::endl;
+            std::cerr << "[Error] Bind failed on " << bind_addr << ":" << port << std::endl;
+            closesocket(serverSocket);
+            WSACleanup();
             return;
         }
 
         listen(serverSocket, SOMAXCONN);
-
         std::filesystem::create_directory("public");
 
-        ParseResult initial = parse_loyal_file(entry_file);
+        ParseResult initial = preloaded ? *preloaded : parse_loyal_file(entry_file);
         std::string initial_dll;
         if (!build_dll(initial.routes, initial_dll))
         {
@@ -504,11 +609,50 @@ namespace loyal
 
         ThreadPool pool(4);
 
-        std::cout << "[Loyal] Server is listening on port " << port << "..." << std::endl;
+        std::cout << "[Loyal] Server is listening on " << bind_addr << ":" << port << "..." << std::endl;
         if (initial.debug_mode)
         {
             std::cout << "[LPC] Debugger PIN: " << lpc_pin << std::endl;
-            std::cout << "[LPC] Only 127.0.0.1 is allowed." << std::endl;
+            if (g_lpc_remote.load())
+                std::cout << "[LPC] Remote LPC enabled by loyal.debug.onlyport:off (PIN still required)."
+                          << std::endl;
+            else
+                std::cout << "[LPC] Only 127.0.0.1 is allowed." << std::endl;
+        }
+
+        if (plugins)
+        {
+            /* 事件里不出现 PIN/凭据，只给地址、路由表与调试开关状态（供调试插件判断是否可用） */
+            plugins->debug_event(LOYAL_DEBUG_SERVER_START,
+                                 "listening on " + bind_addr + ":" + std::to_string(port) +
+                                     (initial.debug_mode ? " (debug on" : " (debug off") +
+                                     (g_lpc_remote.load() ? ", lpc-remote on)" : ", lpc-remote off)"));
+            plugins->publish_routes(initial.routes);
+
+            /* .loyal 顶层 _plu"..."：插件就绪后按出现顺序执行（发布模式跳过） */
+            if (!initial.plugin_commands.empty())
+            {
+                if (g_release_mode.load())
+                {
+                    std::cout << "[PLU] " << initial.plugin_commands.size()
+                              << " startup command(s) skipped in release mode" << std::endl;
+                }
+                else
+                {
+                    for (const auto &cmd : initial.plugin_commands)
+                    {
+                        PluginManager::PluginCommandResult r = plugins->dispatch_command(cmd);
+                        std::cout << "[PLU] startup plugin="
+                                  << (r.plugin.empty() ? "-" : r.plugin) << " cmd=\"" << cmd
+                                  << "\" result=" << r.status << " (" << r.ms << " ms)"
+                                  << (r.text.empty() ? "" : " -> " + r.text) << std::endl;
+                        plugins->debug_event(LOYAL_DEBUG_PLUGIN,
+                                             "startup plu plugin=" +
+                                                 (r.plugin.empty() ? "-" : r.plugin) +
+                                                 " cmd=\"" + cmd + "\" result=" + r.status);
+                    }
+                }
+            }
         }
 
         while (!g_shutdown_flag.load())
@@ -522,7 +666,18 @@ namespace loyal
                     ParseResult new_parsed = parse_loyal_file(entry_file);
                     std::string new_dll;
 
-                    if (build_dll(new_parsed.routes, new_dll))
+                    if (!new_parsed.errors.empty())
+                    {
+                        std::cout << "[Loyal] Syntax error(s) in " << entry_file
+                                  << ". Keeping old version." << std::endl;
+                        last_write_time = new_write_time;
+                        if (plugins)
+                        {
+                            plugins->debug_event(LOYAL_DEBUG_ROUTE_RELOAD,
+                                                 "hot reload rejected: syntax error(s)");
+                        }
+                    }
+                    else if (build_dll(new_parsed.routes, new_dll))
                     {
                         HMODULE new_h = LoadLibraryA(new_dll.c_str());
                         if (new_h)
@@ -545,11 +700,27 @@ namespace loyal
                             old_state.reset();
                             last_write_time = new_write_time;
                             std::cout << "[Loyal] Hot-swapped to " << new_dll << std::endl;
+
+                            if (plugins)
+                            {
+                                plugins->debug_event(
+                                    LOYAL_DEBUG_ROUTE_RELOAD,
+                                    "hot reload ok: " +
+                                        std::to_string(new_parsed.routes.size()) + " route(s)");
+                                plugins->publish_routes(new_parsed.routes);
+                                plugins->warn_unloaded_declarations(new_parsed.plugins);
+                            }
                         }
                     }
                     else
                     {
                         std::cout << "[Loyal] Rebuild failed. Keeping old version." << std::endl;
+                        last_write_time = new_write_time;
+                        if (plugins)
+                        {
+                            plugins->debug_event(LOYAL_DEBUG_ROUTE_RELOAD,
+                                                 "hot reload failed: kept previous routes");
+                        }
                     }
                 }
             }
@@ -580,9 +751,10 @@ namespace loyal
 
             std::string pin_copy = lpc_pin;
 
-            pool.enqueue([clientSocket, client_ip, state_copy, pin_copy, activity]()
+            pool.enqueue([clientSocket, client_ip, state_copy, pin_copy, activity, plugins]()
                          {
                 try {
+                    auto req_start = std::chrono::steady_clock::now();
                     std::string request_data;
                     char buffer[4096];
                     int bytes;
@@ -622,21 +794,118 @@ namespace loyal
                     std::string method;
                     std::string url;
                     std::string body;
+                    std::string http_version;
+                    std::string req_headers;
+                    bool req_body_truncated = false;
 
                     size_t firstSpace = request_data.find(' ');
                     size_t secondSpace = request_data.find(' ', firstSpace + 1);
                     if (firstSpace != std::string::npos && secondSpace != std::string::npos) {
                         method = request_data.substr(0, firstSpace);
                         url = request_data.substr(firstSpace + 1, secondSpace - firstSpace - 1);
-                        if (headers_received && content_length > 0) {
-                            body = request_data.substr(header_end_pos + 4, content_length);
+                        size_t lineEnd = request_data.find("\r\n", secondSpace);
+                        if (lineEnd != std::string::npos)
+                            http_version = request_data.substr(secondSpace + 1, lineEnd - secondSpace - 1);
+                        if (headers_received) {
+                            size_t hdr_start = lineEnd == std::string::npos ? std::string::npos : lineEnd + 2;
+                            if (hdr_start != std::string::npos && hdr_start <= header_end_pos)
+                                req_headers = request_data.substr(hdr_start, header_end_pos - hdr_start);
+                            if (content_length > 0)
+                                body = request_data.substr(header_end_pos + 4, content_length);
                         }
+                    }
+
+                    /* 抓包上限：请求体最多 64 KB，超出只保留前缀并标记截断 */
+                    const size_t kCaptureMax = 65536;
+                    std::string req_body_view = body;
+                    if (req_body_view.size() > kCaptureMax) {
+                        req_body_view.resize(kCaptureMax);
+                        req_body_truncated = true;
+                    }
+                    if (req_headers.size() > kCaptureMax)
+                        req_headers.resize(kCaptureMax);
+
+                    // 插件钩子：请求进入（原始 target + 原始头 / 体）
+                    if (plugins) plugins->on_request(method, url, client_ip, http_version,
+                                                     req_headers, req_body_view,
+                                                     (unsigned long long)body.size(),
+                                                     req_body_truncated ? 1 : 0);
+
+                    // 统一出口：先发 response 钩子再写 socket，保证状态/耗时一致
+                    auto finish = [&](const std::string& payload, int status, int matched = 0) {
+                        if (plugins) {
+                            long long dur_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - req_start).count();
+                            size_t split = payload.find("\r\n\r\n");
+                            std::string res_headers = (split == std::string::npos)
+                                                          ? payload
+                                                          : payload.substr(0, split + 2);
+                            std::string res_body = (split == std::string::npos)
+                                                       ? std::string()
+                                                       : payload.substr(split + 4);
+                            bool res_trunc = false;
+                            if (res_body.size() > kCaptureMax) {
+                                res_body.resize(kCaptureMax);
+                                res_trunc = true;
+                            }
+                            if (res_headers.size() > kCaptureMax)
+                                res_headers.resize(kCaptureMax);
+                            plugins->on_response(method, url, status, dur_us,
+                                                 (unsigned long long)payload.size(),
+                                                 client_ip, http_version,
+                                                 req_headers, req_body_view,
+                                                 (unsigned long long)body.size(),
+                                                 req_body_truncated ? 1 : 0,
+                                                 res_headers, res_body,
+                                                 res_trunc ? 1 : 0, matched);
+                        }
+                        send(clientSocket, payload.c_str(), (int)payload.length(), 0);
+                    };
+
+                    std::string plu_path = url.substr(0, url.find('?'));
+                    if (method == "POST" && plu_path == "/__loyal/plu") {
+                        RouteResult pr;
+                        std::string plu_cmd = get_header_value(request_data, "X-Loyal-Cmd");
+                        if (plu_cmd.empty()) plu_cmd = body;
+                        std::string plu_pin = get_header_value(request_data, "X-Loyal-Pin");
+
+                        if (g_release_mode.load()) {
+                            pr.status = 403;
+                            pr.body = "PLU disabled: this is a release/package build";
+                        } else if (!state_copy->debug_mode) {
+                            pr.status = 403;
+                            pr.body = "PLU disabled: add loyal.debug:on to the app .loyal";
+                        } else if (plu_cmd.empty()) {
+                            pr.status = 400;
+                            pr.body = "PLU: missing command (send X-Loyal-Cmd header or raw body)";
+                        } else {
+                            plu_cmd = normalize_plugin_command(plu_cmd);
+                            if (plu_cmd.empty() || plu_cmd.find('"') != std::string::npos) {
+                                pr.status = 400;
+                                pr.body = "PLU: invalid command (empty or contains '\"')";
+                            } else {
+                                RouteResult lpc_res;
+                                std::string wrapped = "_plu\"" + plu_cmd + "\"";
+                                if (process_lpc(client_ip, state_copy->debug_mode, pin_copy, wrapped,
+                                                plu_pin, lpc_res, plugins)) {
+                                    pr = lpc_res;
+                                } else {
+                                    pr.status = 403;
+                                    pr.body = "PLU disabled";
+                                }
+                            }
+                        }
+
+                        std::string resp = build_http_response(pr);
+                        finish(resp, pr.status);
+                        closesocket(clientSocket);
+                        return;
                     }
 
                     std::string static_response;
                     if (serve_static_file(url, static_response)) {
                         if (activity) std::cout << "[Activity] GET " << url << " (Static File)" << std::endl;
-                        send(clientSocket, static_response.c_str(), (int)static_response.length(), 0);
+                        finish(static_response, 200);
                         closesocket(clientSocket);
                         return;
                     }
@@ -665,7 +934,7 @@ namespace loyal
                             forbidden.status = 403;
                             forbidden.body = "403 Forbidden";
                             std::string resp = build_http_response(forbidden);
-                            send(clientSocket, resp.c_str(), (int)resp.length(), 0);
+                            finish(resp, 403);
                             closesocket(clientSocket);
                             return;
                         }
@@ -681,9 +950,14 @@ namespace loyal
 
                     if (!lpc_cmd.empty() && state_copy->debug_mode) {
                         RouteResult lpc_res;
-                        if (process_lpc(client_ip, state_copy->debug_mode, pin_copy, lpc_cmd, lpc_pin_req, lpc_res)) {
+                        if (process_lpc(client_ip, state_copy->debug_mode, pin_copy, lpc_cmd, lpc_pin_req, lpc_res, plugins)) {
                             std::string resp = build_http_response(lpc_res);
-                            send(clientSocket, resp.c_str(), (int)resp.length(), 0);
+                            int lpc_status = lpc_res.redirect_url.empty() ? lpc_res.status : 302;
+                            // 脱敏：只传状态码，不传 PIN/命令原文
+                            if (plugins) plugins->debug_event(
+                                LOYAL_DEBUG_LPC,
+                                "LPC request handled, status " + std::to_string(lpc_status));
+                            finish(resp, lpc_status);
                             closesocket(clientSocket);
                             return;
                         }
@@ -699,11 +973,16 @@ namespace loyal
                     );
 
                     std::string response = build_http_response(rr);
-                    send(clientSocket, response.c_str(), (int)response.length(), 0);
+                    finish(response, rr.redirect_url.empty() ? rr.status : 302, rr.matched ? 1 : 0);
                 } catch (...) {
                 }
 
                 closesocket(clientSocket); });
+        }
+
+        if (plugins)
+        {
+            plugins->debug_event(LOYAL_DEBUG_SERVER_STOP, "server stopped");
         }
 
         closesocket(serverSocket);

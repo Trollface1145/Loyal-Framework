@@ -1,4 +1,4 @@
-﻿#define WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
 #include <iostream>
@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include "loyal_parser.hpp"
 #include "loyal_http.hpp"
+#include "loyal/plugin_manager.hpp"
 
 void print_usage()
 {
@@ -16,11 +17,32 @@ void print_usage()
     std::cout << "  Loyal Version: 1.8.014 Build 00 261216 Alpha\n";
     std::cout << "====================================\n";
     std::cout << "Usage:\n";
-    std::cout << "  loyal run <app.loyal> [port:1234]\n";
+    std::cout << "  loyal run <app.loyal> [port:1234] [--host 0.0.0.0]\n";
+    std::cout << "      [--plugin-dir <dir>] [--plugin <dll>]\n";
+    std::cout << "      [--plugin-optional] [--no-plugin] [--release]\n";
     std::cout << "  loyal build <app.loyal>\n";
     std::cout << "  loyal package <app.loyal> [-o <dir>]\n";
     std::cout << "  loyal version\n";
     std::cout << "====================================\n";
+}
+using loyal::ParseResult;
+
+// Ctrl+C / Ctrl+Break：第一次请求优雅退出（让插件 shutdown 有机会执行），
+// 第二次恢复默认行为强制结束。
+static BOOL WINAPI loyal_console_ctrl_handler(DWORD type)
+{
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT)
+    {
+        static std::atomic<int> presses{0};
+        if (presses.fetch_add(1) == 0)
+        {
+            std::cout << "\n[Loyal] Stopping (press Ctrl+C again to force quit)..." << std::endl;
+            loyal::g_shutdown_flag = true;
+            return TRUE;
+        }
+        return FALSE;
+    }
+    return FALSE;
 }
 
 int main(int argc, char *argv[])
@@ -129,11 +151,18 @@ int main(int argc, char *argv[])
         if (entry_file.find(".loyal") == std::string::npos)
             entry_file += ".loyal";
 
-        loyal::ParseResult parsed = loyal::parse_loyal_file(entry_file);
+        ParseResult parsed = loyal::parse_loyal_file(entry_file);
         if (!parsed.file_found)
         {
             std::cerr << "[Error] Cannot find " << entry_file << "\n";
             system("pause");
+            return 1;
+        }
+
+        if (!parsed.errors.empty())
+        {
+            std::cerr << "[Error] " << parsed.errors.size() << " syntax error(s) in "
+                      << entry_file << ". Aborting." << std::endl;
             return 1;
         }
 
@@ -152,14 +181,71 @@ int main(int argc, char *argv[])
         }
 
         int final_port = (parsed.server_port != -1) ? parsed.server_port : 8000;
-        if (argc >= 4)
+        std::string bind_addr = parsed.bind_addr;
+        // loyal.debug.onlyport:off -> 允许非回环来源发 LPC（PIN 校验不变）
+        loyal::g_lpc_remote.store(parsed.lpc_remote);
+
+        loyal::PluginManager plugins;
+        bool plugin_disabled = false;
+        bool plugin_optional = false;
+        bool release_mode = false;
+        std::string plugin_dir;
+        std::vector<std::string> plugin_dlls;
+
+        for (int i = 3; i < argc; ++i)
         {
-            std::string port_arg = argv[3];
-            if (port_arg.rfind("port:", 0) == 0)
+            std::string arg = argv[i];
+            if (arg.rfind("port:", 0) == 0)
             {
-                final_port = std::stoi(port_arg.substr(5));
+                final_port = std::stoi(arg.substr(5));
+            }
+            else if (arg == "--host" && i + 1 < argc)
+            {
+                bind_addr = argv[++i];
+            }
+            else if (arg == "--plugin-dir" && i + 1 < argc)
+            {
+                plugin_dir = argv[++i];
+            }
+            else if (arg == "--plugin" && i + 1 < argc)
+            {
+                plugin_dlls.push_back(argv[++i]);
+            }
+            else if (arg == "--plugin-optional")
+            {
+                plugin_optional = true;
+            }
+            else if (arg == "--no-plugin")
+            {
+                plugin_disabled = true;
+            }
+            else if (arg == "--release")
+            {
+                release_mode = true;
             }
         }
+
+        /* 发布/打包模式：dist\ 下运行的 exe 或 LOYAL_RELEASE=1 视为发布构建 */
+        {
+            const char *rel_env = std::getenv("LOYAL_RELEASE");
+            if (rel_env && *rel_env && std::string(rel_env) != "0")
+                release_mode = true;
+            std::error_code ec;
+            std::filesystem::path exe = std::filesystem::absolute(argv[0], ec);
+            if (!ec && exe.has_parent_path() &&
+                exe.parent_path().filename().string() == "dist")
+                release_mode = true;
+        }
+
+        if (release_mode)
+        {
+            parsed.debug_mode = false;
+            parsed.lpc_remote = false;
+            loyal::g_release_mode.store(true);
+            std::cout << "[Loyal] Release mode: debug endpoints (LPC, /__loyal/plu, debug panel) are disabled."
+                      << std::endl;
+        }
+        loyal::g_lpc_remote.store(parsed.lpc_remote);
 
         HANDLE hCon = GetStdHandle(STD_OUTPUT_HANDLE);
 
@@ -172,7 +258,8 @@ int main(int argc, char *argv[])
         SetConsoleTextAttribute(hCon, FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
 
         std::cout << "Loyal Version: 1.8.014 Build 00 261216 Alpha" << std::endl;
-        std::cout << "URL: http://localhost:" << final_port << std::endl;
+        std::cout << "Bind: " << bind_addr << ":" << final_port << std::endl;
+        std::cout << "URL: http://" << bind_addr << ":" << final_port << std::endl;
         std::cout << "Press CTRL+C to quit" << std::endl;
         std::cout << "Running..." << std::endl;
         std::cout << "Debug Numbers: 200 OK" << std::endl;
@@ -182,7 +269,34 @@ int main(int argc, char *argv[])
         loyal::g_shutdown_flag = false;
         loyal::g_reboot_flag = false;
 
-        loyal::start_server(final_port, true, entry_file);
+        if (!plugin_dir.empty())
+            plugins.set_scan_dir(plugin_dir);
+        for (const auto &dll : plugin_dlls)
+            plugins.add_explicit_dll(dll);
+        plugins.set_disabled(plugin_disabled);
+        plugins.set_optional(plugin_optional);
+        plugins.set_manifest(parsed.plugins);
+        {
+            /* 相对插件路径以 .loyal 所在目录为基准 */
+            std::error_code ec;
+            std::filesystem::path loy(entry_file);
+            std::filesystem::path base = loy.has_parent_path() ? loy.parent_path() : std::filesystem::path(".");
+            plugins.set_manifest_base(std::filesystem::absolute(base, ec).string());
+        }
+
+        if (!plugins.start())
+        {
+            std::cerr << "[Error] Plugin startup failed (see [Plugin] error above). "
+                         "Server not started."
+                      << std::endl;
+            return 1;
+        }
+
+        SetConsoleCtrlHandler(loyal_console_ctrl_handler, TRUE);
+
+        loyal::start_server(final_port, true, entry_file, bind_addr, &plugins, &parsed);
+
+        plugins.shutdown_all();
 
         if (loyal::g_reboot_flag.load())
         {

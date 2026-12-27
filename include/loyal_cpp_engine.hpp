@@ -7,6 +7,8 @@
 #include <string>
 #include <cstdlib>
 #include <filesystem>
+#include <atomic>
+#include <system_error>
 #include "loyal_types.hpp"
 
 namespace loyal
@@ -33,6 +35,9 @@ namespace loyal
 #include <fstream>
 #include <filesystem>
 #include <vector>
+#include <atomic>
+#include <mutex>
+#include <system_error>
 
 inline std::string loyal_escape(const std::string& s) {
     std::string o;
@@ -59,19 +64,72 @@ inline void loyal_tag(const std::string& tag, const std::string& t) {
     std::cout << "<" << tag << ">" << loyal_escape(t) << "</" << tag << ">\n";
 }
 
-inline void loyal_button(const std::string& text, const std::string& id, const std::string& url) {
-    std::cout << "<button id=\"" << loyal_escape(id)
-              << "\" onclick=\"window.location.href='" << loyal_escape(url)
-              << "'\">" << loyal_escape(text) << "</button>\n";
+inline void loyal_button(
+    const std::string& text,
+    const std::string& id,
+    const std::string& url,
+    const std::string& type
+) {
+    std::cout << "<button";
+    if (!id.empty()) std::cout << " id=\"" << loyal_escape(id) << "\"";
+    std::cout << " type=\"" << loyal_escape(type.empty() ? "button" : type) << "\"";
+
+    if (type != "submit" && type != "reset" && !url.empty() && url != "#") {
+        std::cout << " onclick=\"window.location.href='" << loyal_escape(url) << "'\"";
+    }
+
+    std::cout << ">" << loyal_escape(text) << "</button>\n";
 }
 
 inline void loyal_image(const std::string& src) {
     std::cout << "<img src=\"" << loyal_escape(src) << "\" />\n";
 }
 
-inline void loyal_input(const std::string& name, const std::string& ph) {
-    std::cout << "<input type=\"text\" name=\"" << loyal_escape(name)
-              << "\" placeholder=\"" << loyal_escape(ph) << "\" />\n";
+inline void loyal_input(
+    const std::string& name,
+    const std::string& ph,
+    const std::string& type,
+    const std::string& value
+) {
+    std::string t = type.empty() ? "text" : type;
+    std::cout << "<input type=\"" << loyal_escape(t) << "\" name=\"" << loyal_escape(name) << "\"";
+
+    if (!ph.empty() && t != "hidden") {
+        std::cout << " placeholder=\"" << loyal_escape(ph) << "\"";
+    }
+    if (!value.empty()) {
+        std::cout << " value=\"" << loyal_escape(value) << "\"";
+    }
+
+    std::cout << " />\n";
+}
+
+inline void loyal_form_start(
+    const std::string& method,
+    const std::string& action,
+    const std::string& id
+) {
+    std::cout << "<form method=\"" << loyal_escape(method) << "\" action=\"" << loyal_escape(action) << "\"";
+    if (!id.empty()) std::cout << " id=\"" << loyal_escape(id) << "\"";
+    std::cout << ">\n";
+}
+
+inline void loyal_form_end() {
+    std::cout << "</form>\n";
+}
+
+inline void loyal_textarea(
+    const std::string& name,
+    const std::string& ph,
+    const std::string& rows,
+    const std::string& cols
+) {
+    std::cout << "<textarea";
+    if (!name.empty()) std::cout << " name=\"" << loyal_escape(name) << "\"";
+    if (!ph.empty()) std::cout << " placeholder=\"" << loyal_escape(ph) << "\"";
+    if (!rows.empty()) std::cout << " rows=\"" << loyal_escape(rows) << "\"";
+    if (!cols.empty()) std::cout << " cols=\"" << loyal_escape(cols) << "\"";
+    std::cout << "></textarea>\n";
 }
 
 struct Context {
@@ -96,12 +154,76 @@ struct Context {
 thread_local Context loyal_ctx;
 thread_local std::stringstream loyal_capture_stream;
 
-std::string run_sandbox_process(const std::string& cmd, const std::string& input_file, const std::string& output_file) {
+inline std::string loyal_url_decode(const std::string& src) {
+    std::string dst;
+    for (size_t i = 0; i < src.length(); ++i) {
+        if (src[i] == '+') dst += ' ';
+        else if (src[i] == '%' && i + 2 < src.length()) {
+            int val = 0;
+            std::istringstream is(src.substr(i + 1, 2));
+            if (is >> std::hex >> val) {
+                dst += (char)val;
+                i += 2;
+            } else {
+                dst += src[i];
+            }
+        } else {
+            dst += src[i];
+        }
+    }
+    return dst;
+}
+
+inline std::string loyal_query(const std::string& key) {
+    std::string u = loyal_ctx.url;
+    size_t q = u.find('?');
+    if (q == std::string::npos) return "";
+
+    std::string qs = u.substr(q + 1);
+    size_t pos = 0;
+    while (pos < qs.size()) {
+        size_t amp = qs.find('&', pos);
+        if (amp == std::string::npos) amp = qs.size();
+
+        std::string pair = qs.substr(pos, amp - pos);
+        size_t eq = pair.find('=');
+        if (eq != std::string::npos) {
+            std::string k = loyal_url_decode(pair.substr(0, eq));
+            std::string v = loyal_url_decode(pair.substr(eq + 1));
+            if (k == key) return v;
+        }
+
+        pos = amp + 1;
+    }
+    return "";
+}
+
+std::string run_sandbox_process(
+    const std::string& exe_path,
+    const std::string& input_file,
+    const std::string& output_file
+) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
-    HANDLE hInput = CreateFileA(input_file.c_str(), GENERIC_READ, FILE_SHARE_READ, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    HANDLE hOutput = CreateFileA(output_file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE hInput = CreateFileA(
+        input_file.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        &sa,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    );
+    HANDLE hOutput = CreateFileA(
+        output_file.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ,
+        &sa,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    );
 
     if (hInput == INVALID_HANDLE_VALUE || hOutput == INVALID_HANDLE_VALUE) {
         if (hInput != INVALID_HANDLE_VALUE) CloseHandle(hInput);
@@ -116,11 +238,23 @@ std::string run_sandbox_process(const std::string& cmd, const std::string& input
     si.hStdError = hOutput;
 
     PROCESS_INFORMATION pi;
-    std::string mutable_cmd = cmd;
+    std::string mutable_cmd = "\"" + exe_path + "\"";
 
-    if (CreateProcessA(NULL, &mutable_cmd[0], NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    if (CreateProcessA(
+        NULL,
+        &mutable_cmd[0],
+        NULL,
+        NULL,
+        TRUE,
+        CREATE_NO_WINDOW,
+        NULL,
+        NULL,
+        &si,
+        &pi
+    )) {
         if (WaitForSingleObject(pi.hProcess, 2000) == WAIT_TIMEOUT) {
             TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1000);
             CloseHandle(pi.hProcess);
             CloseHandle(pi.hThread);
             CloseHandle(hInput);
@@ -144,30 +278,83 @@ std::string run_sandbox_process(const std::string& cmd, const std::string& input
     return "System Error: CreateProcess Failed";
 }
 
-std::string judge_code(const std::string& user_code, const std::string& input_data, const std::string& expected_output) {
-    std::filesystem::create_directories("Bin\\Sandbox");
+std::string judge_code(
+    const std::string& user_code,
+    const std::string& input_data,
+    const std::string& expected_output
+) {
+    // 串行化编译/判题，避免多线程同时调用 cl.exe 和资源冲突
+    static std::mutex judge_mutex;
+    std::lock_guard<std::mutex> judge_lock(judge_mutex);
 
-    std::ofstream out("Bin\\Sandbox\\sub.cpp");
-    out << "#define WIN32_LEAN_AND_MEAN\n#include <iostream>\n";
-    out << user_code;
-    out.close();
+    static std::atomic<int> seq{ 0 };
+    int id = seq.fetch_add(1);
+    std::string task_dir =
+        "Bin\\Sandbox\\task_" +
+        std::to_string(GetCurrentThreadId()) + "_" +
+        std::to_string(id);
 
-    if (system("cl /EHsc /MT /std:c++17 /utf-8 Bin\\Sandbox\\sub.cpp /Fe:Bin\\Sandbox\\sub.exe > nul 2>&1") != 0) {
+    std::error_code ec;
+    std::filesystem::create_directories(task_dir, ec);
+    if (ec) {
+        return "System Error: Cannot create sandbox dir";
+    }
+
+    std::string cpp_path = task_dir + "\\sub.cpp";
+    std::string obj_path = task_dir + "\\sub.obj";
+    std::string exe_path = task_dir + "\\sub.exe";
+    std::string in_path = task_dir + "\\input.txt";
+    std::string out_path = task_dir + "\\output.txt";
+
+    {
+        std::ofstream out(cpp_path);
+        if (!out.is_open()) {
+            std::filesystem::remove_all(task_dir, ec);
+            return "System Error: Cannot write sub.cpp";
+        }
+        out << "#define WIN32_LEAN_AND_MEAN\n#include <iostream>\n";
+        out << user_code;
+        out.close();
+    }
+
+    std::string compile_cmd =
+        "cl /EHsc /MT /std:c++17 /utf-8 \"" + cpp_path + "\" "
+        "/Fo\"" + obj_path + "\" "
+        "/Fe\"" + exe_path + "\" > nul 2>&1";
+
+    if (system(compile_cmd.c_str()) != 0) {
+        std::filesystem::remove_all(task_dir, ec);
         return "Compilation Error (CE)";
     }
 
-    std::ofstream in("Bin\\Sandbox\\input.txt");
-    in << input_data;
-    in.close();
+    {
+        std::ofstream in(in_path);
+        if (!in.is_open()) {
+            std::filesystem::remove_all(task_dir, ec);
+            return "System Error: Cannot write input";
+        }
+        in << input_data;
+        in.close();
+    }
 
-    std::string res = run_sandbox_process("Bin\\Sandbox\\sub.exe", "Bin\\Sandbox\\input.txt", "Bin\\Sandbox\\output.txt");
-    if (res != "Executed") return res;
+    std::string res = run_sandbox_process(exe_path, in_path, out_path);
+    if (res != "Executed") {
+        std::filesystem::remove_all(task_dir, ec);
+        return res;
+    }
 
-    std::ifstream read_out("Bin\\Sandbox\\output.txt");
-    std::string actual((std::istreambuf_iterator<char>(read_out)), std::istreambuf_iterator<char>());
-    read_out.close();
+    std::string actual;
+    {
+        std::ifstream read_out(out_path, std::ios::binary);
+        if (read_out.is_open()) {
+            actual.assign(
+                (std::istreambuf_iterator<char>(read_out)),
+                std::istreambuf_iterator<char>()
+            );
+        }
+    }
 
-    system("del Bin\\Sandbox\\sub.cpp Bin\\Sandbox\\sub.exe Bin\\Sandbox\\input.txt Bin\\Sandbox\\output.txt > nul 2>&1");
+    std::filesystem::remove_all(task_dir, ec);
 
     if (actual == expected_output) return "Accepted (AC)";
     return "Wrong Answer (WA)";
@@ -181,16 +368,22 @@ std::string judge_code(const std::string& user_code, const std::string& input_da
 
             out << "extern \"C\" __declspec(dllexport) void " << func_name << "() {\n";
             out << "    std::streambuf* old_buf = std::cout.rdbuf(loyal_capture_stream.rdbuf());\n";
+            out << "    try {\n";
 
             if (pair.second.is_easter_egg)
             {
-                out << "    std::cout << \"<h1 style='color:red;font-size:50px;'>Fuck!!!</h1>\";\n";
+                out << "        std::cout << \"<h1 style='color:red;font-size:50px;'>Fuck!!!</h1>\";\n";
             }
             else
             {
                 out << pair.second.cpp_code << "\n";
             }
 
+            out << "    } catch (const std::exception& e) {\n";
+            out << "        std::cout << \"500 Internal Server Error: \" << loyal_escape(e.what());\n";
+            out << "    } catch (...) {\n";
+            out << "        std::cout << \"500 Internal Server Error\";\n";
+            out << "    }\n";
             out << "    std::cout.rdbuf(old_buf);\n";
             out << "}\n\n";
 
@@ -264,7 +457,10 @@ std::string judge_code(const std::string& user_code, const std::string& input_da
         out.close();
 
         system("del Bin\\loyal_temp.obj > nul 2>&1");
-        std::string cmd = "cl /LD /MT /EHsc /std:c++17 /utf-8 \"Bin\\loyal_temp.cpp\" /Fo\"Bin\\\\\" /Fe\"" + out_dll_name + "\" > Bin\\compile_error.log 2>&1";
+        std::string cmd =
+            "cl /LD /MT /EHsc /std:c++17 /utf-8 \"Bin\\loyal_temp.cpp\" "
+            "/Fo\"Bin\\\\\" /Fe\"" +
+            out_dll_name + "\" > Bin\\compile_error.log 2>&1";
         int ret = system(cmd.c_str());
 
         if (ret != 0)
@@ -346,6 +542,7 @@ std::string judge_code(const std::string& user_code, const std::string& input_da
                     rr.status = get_status();
                     rr.redirect_url = get_redirect();
                     rr.cookie_header = get_cookie();
+                    rr.matched = true;
                     return rr;
                 }
 

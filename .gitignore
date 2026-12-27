@@ -1,10 +1,13 @@
 # 忽略编译产物
 Bin/
+dist/
+Temp/
 *.exe
 *.obj
 *.dll
 *.lib
 *.exp
+*.pdb
 *.econf
 *.~econf
 *.log
@@ -16,6 +19,15 @@ CMakeUserPresets.json
 
 # 忽略静态测试文件（如果有别人想用，让他们自己建）
 public/
+
+# 插件目录：仓库只保留源码/示例/.gitkeep，编译产物一律忽略
+Plugin/*.dll
+Plugin/**/*.dll
+Plugin/**/*.pdb
+Plugin/**/*.lib
+Plugin/**/*.exp
+Plugin/**/*.obj
+Plugin/build/
 
 # 临时文件
 *.tmp

@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 ::color 0A
-title Loyal À¬»øÇåÀíÆ÷
+title Loyal Cleaner
 
 echo ===================================================
 echo         Creative Gears - Loyal Cleaner

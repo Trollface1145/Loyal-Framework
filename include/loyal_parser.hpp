@@ -7,6 +7,7 @@
 #include <iostream>
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include "loyal_types.hpp"
 
 namespace loyal
@@ -18,6 +19,179 @@ namespace loyal
             return "";
         size_t last = s.find_last_not_of(" \t\r\n");
         return s.substr(first, last - first + 1);
+    }
+
+    // 插件声明语法：include path form plugin="路径"（路径可以是绝对路径或相对 .loyal 的路径）
+    // 路径只要求是 .dll；是否信任该 DLL 由使用者自行负责。
+    inline bool plugin_path_valid(const std::string &path)
+    {
+        if (path.empty())
+            return false;
+        for (unsigned char c : path)
+        {
+            if (c < 0x20)
+                return false;
+        }
+        if (path.size() <= 4)
+            return false;
+        std::string ext = path.substr(path.size() - 4);
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c)
+                       { return (char)std::tolower(c); });
+        return ext == ".dll";
+    }
+
+    // 精确匹配 "include path form plugin"，后面必须是空白或 '='
+    inline bool is_plugin_include(const std::string &line)
+    {
+        static const std::string kw = "include path form plugin";
+        if (line.rfind(kw, 0) != 0)
+            return false;
+        if (line.size() == kw.size())
+            return true;
+        char c = line[kw.size()];
+        return c == ' ' || c == '\t' || c == '=';
+    }
+
+    // 旧的 include from plugin 名称语法：只用于给出明确的“已废弃”错误
+    inline bool is_legacy_plugin_include(const std::string &line)
+    {
+        static const std::string kw = "include from plugin";
+        if (line.rfind(kw, 0) != 0)
+            return false;
+        return line.size() == kw.size() || line[kw.size()] == ' ' || line[kw.size()] == '\t';
+    }
+
+    // 保留协议 _plu"命令"：插件快捷命令（宿主不解释语义）
+    inline bool is_plugin_command_line(const std::string &line)
+    {
+        static const std::string kw = "_plu";
+        if (line.rfind(kw, 0) != 0)
+            return false;
+        if (line.size() == kw.size())
+            return true;
+        char c = line[kw.size()];
+        return c == '"' || c == ' ' || c == '\t';
+    }
+
+    // 解析 _plu"..."，命令文本原样返回（不含外层引号）
+    inline bool parse_plugin_command(const std::string &line, std::string &out_cmd,
+                                     std::string &out_error)
+    {
+        size_t pos = 4; // "_plu"
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+            pos++;
+        if (pos >= line.size() || line[pos] != '"')
+        {
+            out_error = "plugin quick command must be double-quoted, e.g. _plu\"devpanel.status\"";
+            return false;
+        }
+        pos++;
+        size_t end = line.find_last_of('"');
+        if (end == std::string::npos || end < pos)
+        {
+            out_error = "unterminated plugin quick command (expected a closing '\"')";
+            return false;
+        }
+        std::string cmd = line.substr(pos, end - pos);
+        if (cmd.empty())
+        {
+            out_error = "plugin quick command cannot be empty";
+            return false;
+        }
+        if (cmd.find('"') != std::string::npos)
+        {
+            out_error = "plugin quick command cannot contain '\"'";
+            return false;
+        }
+        out_cmd = cmd;
+        return true;
+    }
+
+    // 解析 include path form plugin="..."；失败时 out_error 写明原因
+    inline bool parse_plugin_declaration(const std::string &line, std::string &out_path,
+                                        std::string &out_error)
+    {
+        static const std::string kw = "include path form plugin";
+        size_t pos = kw.size();
+
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+            pos++;
+        if (pos >= line.size() || line[pos] != '=')
+        {
+            out_error = "expected '=' after \"include path form plugin\" "
+                        "(syntax: include path form plugin=\"path\\to\\plugin.dll\")";
+            return false;
+        }
+        pos++;
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+            pos++;
+
+        if (pos >= line.size() || line[pos] != '"')
+        {
+            out_error = "plugin path must be a double-quoted string, e.g. "
+                        "include path form plugin=\"Plugin\\devpanel.dll\"";
+            return false;
+        }
+        pos++;
+
+        std::string path;
+        bool closed = false;
+        for (; pos < line.size(); ++pos)
+        {
+            char c = line[pos];
+            if (c == '"')
+            {
+                closed = true;
+                pos++;
+                break;
+            }
+            path += c;
+        }
+        if (!closed)
+        {
+            out_error = "unterminated string: missing closing '\"'";
+            return false;
+        }
+        if (!trim_copy(line.substr(pos)).empty())
+        {
+            out_error = "unexpected text after the closing '\"'";
+            return false;
+        }
+
+        path = trim_copy(path);
+        if (path.empty())
+        {
+            out_error = "plugin path is empty";
+            return false;
+        }
+        if (!plugin_path_valid(path))
+        {
+            out_error = "\"" + path + "\" is not a .dll path (only .dll plugins are supported)";
+            return false;
+        }
+
+        out_path = path;
+        return true;
+    }
+
+    // 去重用：语义相同的写法（./..\Plugin\a.dll 与 ..\Plugin\a.dll）视为同一条
+    inline std::string plugin_path_key(const std::string &path)
+    {
+        std::error_code ec;
+        std::string key = std::filesystem::path(path).lexically_normal().string();
+        if (ec)
+            key = path;
+        for (auto &c : key)
+        {
+            if (c == '/')
+                c = '\\';
+            else
+                c = (char)std::tolower((unsigned char)c);
+        }
+        while (key.size() > 1 && key.back() == '\\')
+            key.pop_back();
+        return key;
     }
 
     inline std::string strip_line_comment(const std::string &line)
@@ -105,13 +279,14 @@ namespace loyal
 
         std::string line;
         std::string current_path;
+        std::string current_method;
         std::string route_code;
         bool route_easter = false;
         bool in_route = false;
 
         bool in_cpp = false;
         int cpp_depth = 0;
-        int cpp_state = 0; // 0 normal, 1 double quote, 2 single quote, 3 line comment, 4 block comment, 5 raw
+        int cpp_state = 0;
         std::string raw_marker;
         int line_no = 0;
 
@@ -244,10 +419,7 @@ namespace loyal
                     cpp_depth--;
                     i++;
                     if (cpp_depth == 0)
-                    {
-                        // Do NOT append the outer closing brace.
                         return true;
-                    }
                     chunk += c;
                     continue;
                 }
@@ -262,6 +434,15 @@ namespace loyal
         std::regex tag_re("^tag:([A-Za-z0-9_]+):\"(.*)\"$");
         std::regex text_re("^text:\"(.*)\"$");
         std::regex prop_re("([A-Za-z_.]+):\"([^\"]*)\"");
+        std::regex form_re("^form:(get|post):\"([^\"]*)\"");
+        std::regex textarea_re("^textarea:\"([^\"]*)\"");
+
+        auto add_error = [&](int ln, const std::string &msg)
+        {
+            std::string full = "line " + std::to_string(ln) + ": " + msg;
+            result.errors.push_back(full);
+            std::cerr << "[Parser] error: " << full << std::endl;
+        };
 
         while (std::getline(file, line))
         {
@@ -269,6 +450,18 @@ namespace loyal
 
             if (in_cpp)
             {
+                // code.cpp{} 里出现插件声明：语法错误（不是合法 C++，也不允许）
+                if (is_plugin_include(trim_copy(strip_line_comment(line))))
+                {
+                    add_error(line_no, "include path form plugin is only allowed at top level, "
+                                       "not inside code.cpp{}");
+                }
+                if (is_plugin_command_line(trim_copy(strip_line_comment(line))))
+                {
+                    add_error(line_no, "plugin quick command (_plu\"...\") is only allowed at top level, "
+                                       "not inside code.cpp{}");
+                }
+
                 std::string chunk;
                 bool ended = scan_cpp_segment(line, chunk);
                 route_code += chunk;
@@ -294,10 +487,37 @@ namespace loyal
             if (clean.empty())
                 continue;
 
+            if (clean.rfind("loyal.debug.onlyport:", 0) == 0)
+            {
+                std::string v = trim_copy(clean.substr(21));
+                // off = 放开“只允许回环来源”的限制，非回环客户端也可发 LPC（仍需 PIN）
+                result.lpc_remote = (v == "off" || v == "false" || v == "0");
+                continue;
+            }
+
             if (clean.rfind("loyal.debug:", 0) == 0)
             {
                 std::string v = trim_copy(clean.substr(12));
                 result.debug_mode = (v == "on" || v == "true" || v == "1");
+                continue;
+            }
+
+            if (is_plugin_command_line(clean))
+            {
+                if (in_route)
+                {
+                    add_error(line_no, "plugin quick command (_plu\"...\") is only allowed at top level, "
+                                       "not inside a route block");
+                    continue;
+                }
+                std::string cmd;
+                std::string why;
+                if (!parse_plugin_command(clean, cmd, why))
+                {
+                    add_error(line_no, why);
+                    continue;
+                }
+                result.plugin_commands.push_back(cmd);
                 continue;
             }
 
@@ -314,12 +534,61 @@ namespace loyal
                     continue;
                 }
 
+                if (clean.rfind("bind:", 0) == 0)
+                {
+                    std::string v = trim_copy(clean.substr(5));
+                    if (!v.empty())
+                        result.bind_addr = v;
+                    continue;
+                }
+
+                // include path form plugin="路径"：顶层插件声明（按声明顺序保留、去重）
+                if (is_plugin_include(clean))
+                {
+                    std::string path;
+                    std::string why;
+                    if (!parse_plugin_declaration(clean, path, why))
+                    {
+                        add_error(line_no, why);
+                        continue;
+                    }
+
+                    const std::string key = plugin_path_key(path);
+                    bool dup = false;
+                    for (const auto &existing : result.plugins)
+                    {
+                        if (plugin_path_key(existing) == key)
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (dup)
+                    {
+                        std::cerr << "[Parser] warning: duplicate include path form plugin=\"" << path
+                                  << "\" ignored at line " << line_no << std::endl;
+                        continue;
+                    }
+
+                    result.plugins.push_back(path);
+                    continue;
+                }
+
+                if (is_legacy_plugin_include(clean))
+                {
+                    add_error(line_no, "\"include from plugin <name>\" is no longer supported; "
+                                       "use include path form plugin=\"Plugin\\<name>.dll\"");
+                    continue;
+                }
+
                 size_t w = clean.find("web get:\"");
+                std::string route_method = "GET";
                 size_t skip = 9;
                 if (w == std::string::npos)
                 {
                     w = clean.find("web post:\"");
                     skip = 10;
+                    route_method = "POST";
                 }
 
                 if (w != std::string::npos)
@@ -329,6 +598,7 @@ namespace loyal
                     if (e != std::string::npos)
                     {
                         current_path = clean.substr(w, e - w);
+                        current_method = route_method;
                         route_code.clear();
                         route_easter = false;
                         in_route = true;
@@ -337,7 +607,21 @@ namespace loyal
                 continue;
             }
 
-            // code.cpp{ ... } with optional spaces between code.cpp and {
+            // 路由块内出现插件声明：语法错误
+            if (is_plugin_include(clean))
+            {
+                add_error(line_no, "include path form plugin is only allowed at top level, "
+                                   "not inside a route block");
+                continue;
+            }
+
+            if (is_legacy_plugin_include(clean))
+            {
+                add_error(line_no, "\"include from plugin <name>\" is no longer supported; "
+                                   "use include path form plugin=\"Plugin\\<name>.dll\"");
+                continue;
+            }
+
             size_t cpp_pos = line.find("code.cpp");
             if (cpp_pos != std::string::npos && trim_copy(line.substr(0, cpp_pos)).empty())
             {
@@ -373,14 +657,22 @@ namespace loyal
                 }
             }
 
+            if (clean.rfind("end.form", 0) == 0)
+            {
+                route_code += "    loyal_form_end();\n";
+                continue;
+            }
+
             if (clean.rfind("end.get", 0) == 0)
             {
                 RouteData rd;
                 rd.cpp_code = route_code;
                 rd.is_easter_egg = route_easter;
+                rd.method = current_method;
                 result.routes[current_path] = rd;
                 in_route = false;
                 current_path.clear();
+                current_method.clear();
                 route_code.clear();
                 route_easter = false;
                 continue;
@@ -405,6 +697,50 @@ namespace loyal
             }
 
             std::smatch m;
+
+            if (std::regex_search(clean, m, form_re))
+            {
+                std::string method = m[1].str();
+                std::string action = m[2].str();
+                std::string id;
+
+                auto begin = std::sregex_iterator(clean.begin(), clean.end(), prop_re);
+                auto finish = std::sregex_iterator();
+                for (auto it = begin; it != finish; ++it)
+                {
+                    std::smatch mm = *it;
+                    if (mm[1].str() == "id")
+                        id = mm[2].str();
+                }
+
+                route_code += "    loyal_form_start(\"" + escape_cpp_string(method) + "\", \"" + escape_cpp_string(action) + "\", \"" + escape_cpp_string(id) + "\");\n";
+                continue;
+            }
+
+            if (std::regex_search(clean, m, textarea_re))
+            {
+                std::string ph = m[1].str();
+                std::string name;
+                std::string rows;
+                std::string cols;
+
+                auto begin = std::sregex_iterator(clean.begin(), clean.end(), prop_re);
+                auto finish = std::sregex_iterator();
+                for (auto it = begin; it != finish; ++it)
+                {
+                    std::smatch mm = *it;
+                    if (mm[1].str() == "name")
+                        name = mm[2].str();
+                    if (mm[1].str() == "rows")
+                        rows = mm[2].str();
+                    if (mm[1].str() == "cols")
+                        cols = mm[2].str();
+                }
+
+                route_code += "    loyal_textarea(\"" + escape_cpp_string(name) + "\", \"" + escape_cpp_string(ph) + "\", \"" + escape_cpp_string(rows) + "\", \"" + escape_cpp_string(cols) + "\");\n";
+                continue;
+            }
+
             if (std::regex_match(clean, m, tag_re))
             {
                 std::string tag = m[1].str();
@@ -429,6 +765,7 @@ namespace loyal
                     std::string btn_text = clean.substr(start, end - start);
                     std::string btn_id;
                     std::string jump_url = "#";
+                    std::string btn_type;
 
                     auto begin = std::sregex_iterator(clean.begin(), clean.end(), prop_re);
                     auto finish = std::sregex_iterator();
@@ -439,9 +776,11 @@ namespace loyal
                             btn_id = mm[2].str();
                         if (mm[1].str() == "jump.web.get")
                             jump_url = mm[2].str();
+                        if (mm[1].str() == "type")
+                            btn_type = mm[2].str();
                     }
 
-                    route_code += "    loyal_button(\"" + escape_cpp_string(btn_text) + "\", \"" + escape_cpp_string(btn_id) + "\", \"" + escape_cpp_string(jump_url) + "\");\n";
+                    route_code += "    loyal_button(\"" + escape_cpp_string(btn_text) + "\", \"" + escape_cpp_string(btn_id) + "\", \"" + escape_cpp_string(jump_url) + "\", \"" + escape_cpp_string(btn_type) + "\");\n";
                 }
                 continue;
             }
@@ -466,6 +805,8 @@ namespace loyal
                 {
                     std::string ph = clean.substr(start, end - start);
                     std::string name = "input";
+                    std::string in_type;
+                    std::string in_value;
 
                     auto begin = std::sregex_iterator(clean.begin(), clean.end(), prop_re);
                     auto finish = std::sregex_iterator();
@@ -474,9 +815,13 @@ namespace loyal
                         std::smatch mm = *it;
                         if (mm[1].str() == "name")
                             name = mm[2].str();
+                        if (mm[1].str() == "type")
+                            in_type = mm[2].str();
+                        if (mm[1].str() == "value")
+                            in_value = mm[2].str();
                     }
 
-                    route_code += "    loyal_input(\"" + escape_cpp_string(name) + "\", \"" + escape_cpp_string(ph) + "\");\n";
+                    route_code += "    loyal_input(\"" + escape_cpp_string(name) + "\", \"" + escape_cpp_string(ph) + "\", \"" + escape_cpp_string(in_type) + "\", \"" + escape_cpp_string(in_value) + "\");\n";
                 }
                 continue;
             }

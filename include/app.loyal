@@ -1,26 +1,80 @@
-﻿.web.loyal
+.web.loyal
 servers:8000
 
+// 可选：顶层声明本应用加载的插件 DLL（声明后只加载声明的路径，按声明顺序）
+include path form plugin="..\Plugin\devpanel.dll"
+loyal.debug:on
+loyal.debug.onlyport:off
+
+
+// 可选：插件快捷命令，开机按顺序执行一次（命令语义由插件决定，宿主只鉴权/分发/记录）
+// _plu"devpanel.status"
+
+
 web get:"/"
-    text:"OJ_SMOKE"
+    css:"body{font-family:sans-serif;background:#f4f5f7;padding:20px;} .card{max-width:720px;margin:0 auto;background:#fff;padding:24px;border-radius:8px;}"
     code.cpp{
+        std::cout << "<div class='card'>";
+        loyal_tag("h1", "Loyal OJ");
+        loyal_text("Version: 1.8.014 Alpha");
+        std::cout << "</div>";
+    }
+    button:"Open Problem 1001"?id:"btn_1001"?jump.web.get:"/problem?id=1001"
+end.get
+
+web get:"/problem"
+    css:"body{font-family:sans-serif;background:#f4f5f7;padding:20px;} .card{max-width:720px;margin:0 auto;background:#fff;padding:24px;border-radius:8px;} textarea{width:100%;height:160px;font-family:monospace;}"
+    code.cpp{
+        std::string id = loyal_query("id");
+        if (id.empty()) id = "1001";
+
+        std::string path = "problems/" + id + ".econf";
+        std::ifstream f(path);
+        std::string content;
+
+        if (f.is_open()) {
+            std::stringstream ss;
+            ss << f.rdbuf();
+            content = ss.str();
+        } else {
+            content = "problem file not found: " + path;
+        }
+
+        std::cout << "<div class='card'>";
+        loyal_tag("h2", "Problem " + id);
+        loyal_tag("pre", content);
+
         std::cout << "<form action='/submit' method='POST'>";
-        std::cout << "<textarea name='code' rows='5' cols='40'>";
-        std::cout << "#include &lt;iostream&gt;\nint main(){int a,b;std::cin&gt;&gt;a&gt;&gt;b;std::cout&lt;&lt;a+b;return 0;}";
-        std::cout << "</textarea><br>";
+        std::cout << "<textarea name='code'>#include &lt;iostream&gt;\nint main(){int a,b;std::cin&gt;&gt;a&gt;&gt;b;std::cout&lt;&lt;a+b;return 0;}</textarea><br><br>";
         std::cout << "<input type='hidden' name='input_data' value='1 2'>";
         std::cout << "<input type='hidden' name='expected' value='3'>";
-        std::cout << "<button type='submit'>Submit</button></form>";
+        std::cout << "<button type='submit'>Submit</button>";
+        std::cout << "</form>";
+        std::cout << "</div>";
     }
+    button:"Back Home"?id:"btn_home"?jump.web.get:"/"
 end.get
 
 web post:"/submit"
+    css:"body{font-family:sans-serif;background:#f4f5f7;padding:20px;} .card{max-width:720px;margin:0 auto;background:#fff;padding:24px;border-radius:8px;}"
     code.cpp{
         std::string code = loyal_ctx.form_data["code"];
         std::string input_data = loyal_ctx.form_data["input_data"];
         std::string expected = loyal_ctx.form_data["expected"];
+
         std::string result = judge_code(code, input_data, expected);
-        loyal_tag("h2", result);
+
+        std::cout << "<div class='card'>";
+        loyal_tag("h2", "Result");
+
+        if (result == "Accepted (AC)") {
+            std::cout << "<p style='color:green;font-weight:bold;'>" << loyal_escape(result) << "</p>";
+        } else {
+            std::cout << "<p style='color:red;font-weight:bold;'>" << loyal_escape(result) << "</p>";
+        }
+
+        std::cout << "<pre>" << loyal_escape(code) << "</pre>";
+        std::cout << "</div>";
     }
-    button:"Back"?id:"btn_back"?jump.web.get:"/"
+    button:"Back Home"?id:"btn_home"?jump.web.get:"/"
 end.get

@@ -13,6 +13,7 @@ Loyal 是一个完全从零开始，使用 C++17 手搓的纯原生高性能 Web
 
 - JIT 路由编译 + 线程安全热重载（`code.cpp{}` 代码块，无需重启）。
 - 声明式 HTML/UI 语法：`tag:`、`text:`、`button`、`input`、`image`、内联 `css`、Cookie、query/form 辅助函数。
+- LMSL 蓝图（`.loyalbp`）：layout / view / component，默认转义的 `{{ var }}` 与显式 `{{{ raw }}}`、带类型的 class 结构体、控制器路由和 `loyal_render`，全部转译为普通 C++17（没有 VM、字节码或第三方模板引擎）。
 - 内置进程沙箱（OJ 判题）：`judge_code()`，带时间限制与输出捕获。
 - LPC 调试控制台：每进程 Debugger PIN、5 次错误锁 60 秒、可选远程访问。
 - 可选 DLL 插件系统（ABI 2）、插件快捷命令 `_plu`、middleware/debugger 示例插件与 `devpanel` 图形调试面板。
@@ -33,6 +34,7 @@ Loyal 是一个完全从零开始，使用 C++17 手搓的纯原生高性能 Web
 - **JIT 即时编译**：你的路由和业务逻辑会直接即时编译为机器码（DLL），绕过解释器的性能开销。
 - **原生热重载**：修改你的 C++ 代码并刷新浏览器。Loyal 会检测到文件变化，自动重新编译 DLL 并无缝热替换，全程不中断服务器连接。
 - **原生 UI 渲染**：提供声明式 UI 语法，直接转译为纯正的 HTML，支持 `button`、`input`、`image` 以及内联 `css` 等组件。
+- **编译期蓝图**：`.loyalbp` 的 layout、view、component 与带类型 class 会变成同一个 JIT DLL 里的普通 C++17 函数和结构体，默认 HTML 转义，没有模板运行时。
 - **内置安全沙箱（开箱即用的 OJ）**：包含基于 `CreateProcess` 和 `WaitForSingleObject` 的进程级沙箱，能够强制执行时间限制（TLE），完美拦截死循环导致的服务器崩溃。
 - **可选原生插件**：用带版本号的 C ABI 加载自编译 DLL（middleware / debugger / backend），并附带浏览器版 `devpanel`，可查看路由、原始请求、事件流和调试控制台。
 
@@ -42,12 +44,15 @@ Loyal 是一个完全从零开始，使用 C++17 手搓的纯原生高性能 Web
 - **网络底层**：纯 WinSock2 API
 - **并发模型**：自定义线程池（`std::thread`、`std::condition_variable`）
 - **编译器**：MSVC（通过后台静默调用 `cl.exe` 进行 JIT）
+- **模板**：编译期把 `.loyalbp` 生成为 C++17 函数/结构体，没有运行时模板引擎
 
 ## 仓库结构
 
 ```txt
 include\                 宿主源码、app.loyal、loyal\plugin_api.hpp 与 plugin_manager.hpp
+include\loyal_blueprint.hpp  .loyalbp 解析、校验与 AST
 include\Loyal.exe        编译出的宿主（Git 忽略）
+examples\blueprint\      独立的 .loyalbp 示例（app.loyal + blueprints\admin.loyalbp）
 Plugin\                  插件源码 + build_plugins.bat（另附 devpanel.dll 便于直接使用）
 Plugin\devpanel\         GUI 调试面板插件源码
 Bin\                     JIT 产物（loyal_app_v*.dll），Git 忽略
@@ -95,6 +100,15 @@ cl /nologo /EHsc /std:c++17 /utf-8 /MT /Fe:include\Loyal.exe include\Loyal.cpp w
 ```powershell
 .\include\Loyal.exe build .\include\app.loyal     # 只编译路由到 Bin\loyal_app_v0.dll
 .\include\Loyal.exe version
+```
+
+蓝图示例（默认不开启 `loyal.debug:on`）：
+
+```powershell
+cd .\examples\blueprint
+..\..\include\Loyal.exe run app.loyal
+# http://127.0.0.1:8300/       首页 view
+# http://127.0.0.1:8300/admin  控制器路由 + mount 前缀
 ```
 
 进程必须能调用 `cl.exe`（见“环境准备”）；启动时与每次热重载都会 JIT 编译。
@@ -150,6 +164,158 @@ end.get
 - button 支持 `?id:"..."` 和 `?jump.web.get:"/path"`。
 - 顶层 `_plu"命令"` 在启动时执行一条插件快捷命令（不能出现在路由块或 `code.cpp{}` 内）。
 - 顶层 `include path form plugin="插件.dll 路径"` 显式声明插件；一条都不写时自动扫描 `Plugin\*.dll`。
+- 顶层 `include blueprint="blueprints/admin.loyalbp"` 导入 `.loyalbp` 蓝图（相对路径、只认 `.loyalbp`、禁止 `..`），详见[蓝图与模板](#蓝图与模板loyalbp)。
+
+## 蓝图与模板（`.loyalbp`）
+
+蓝图是**编译期**能力，不是运行时引擎。Loyal 会把导入的 `.loyalbp` 与入口 `.loyal` 一起解析，把 layout / view / component 生成普通 C++17 函数、把 class 生成结构体，写进和路由相同的 `Bin\loyal_temp.cpp`，再由 JIT 编成正常的原生 DLL。没有 VM、没有字节码解释器，也没有第三方模板引擎。
+
+### 导入蓝图
+
+```loyal
+.loyal
+servers:8300
+include blueprint="blueprints/admin.loyalbp"
+```
+
+- 只能写在顶层，和 `servers:` / `bind:` / `loyal.debug:` 同级；出现在路由块或 `code.cpp{}` 内是语法错误。
+- 路径相对当前 `.loyal` 文件，必须以 `.loyalbp` 结尾，禁止绝对路径和 `..`，解析后的文件必须位于入口 `.loyal` 所在目录内。
+- 可以写多条，按声明顺序加载；同一路径重复声明会被忽略并输出 `[Parser] warning: duplicate include blueprint="..."`（保留首次）。
+- 多个蓝图共用一套命名空间：不同蓝图里出现同名 layout / view / component / class 会编译报错。需要覆盖时用 `extends blueprint="..."`，不要靠导入两个文件重定义同一个 view。
+- 完全没有 `include blueprint` 的 `.loyal` 生成的代码与之前完全一致。
+
+### 文件结构
+
+```loyalbp
+blueprint:admin
+mount:"/admin"
+extends blueprint="base.loyalbp"
+
+layout:main {
+<!doctype html>
+<html><body>{{ slot:content }}</body></html>
+}
+
+view:home extends layout="main" {
+<h1>{{ heading }}</h1>
+<p>{{ message }}</p>
+<div>{{{ raw_html }}}</div>
+{{> card title="Card" body="Body" }}
+}
+
+component:card {
+<div class="card"><h2>{{ title }}</h2><p>{{ body }}</p></div>
+}
+
+class:User {
+    field name sb
+    field age ib
+}
+
+class:HomeController {
+    route get:"/" -> view:"home"
+}
+```
+
+- `blueprint:<name>` 必写；名字允许 `A-Z a-z 0-9 _ -`。
+- `mount:"/前缀"` 可选。重复斜杠会被合并；`.`、`..`、`?`、`#` 和空格会被拒绝。它只给本蓝图（含 `extends` 继承来）的控制器路由加前缀，不会覆盖 `.loyal` 里已有的显式路由。
+- `extends blueprint="..."` 可选，可以多层。路径相对子蓝图，同样只认 `.loyalbp`、禁止 `..`、必须留在项目目录内。子蓝图会覆盖同名 layout / view / component / class；覆盖 class 时会连同父蓝图的控制器路由一起丢掉。循环 `extends` 会报错并打印链路。
+- 指令行支持 `;`、`//` 和 `/* ... */` 注释；模板正文原样保留，所以 HTML/CSS/JS 注释不会被删。
+
+### 模板
+
+`layout`、`view`、`component` 正文里只解析这几种形式：
+
+| 语法 | 含义 |
+| --- | --- |
+| `{{ name }}` | 插入变量，默认 HTML 转义（`& < > " '`） |
+| `{{{ name }}}` | 原样插入变量；显式 raw，仅用于可信 HTML |
+| `{{ slot:content }}` | layout 里预留的 view 插入点（本版本唯一插槽） |
+| `{{> card title="Card" }}` | 调用 component；参数必须是双引号字面量 |
+
+其余内容逐字节原样输出，包括 CSS、JS、`<script>` 和 HTML 注释。其它形态的 `{{ ... }}`（空、`{{ name + 1 }}`、未闭合、未知插槽名）都会以 `文件:行:列` 报错并终止构建。
+
+- 插值名必须是标识符（`A-Z a-z 0-9 _`，不能以数字开头）。变量不存在时渲染为空字符串，不会报错。
+- 没有 `extends layout="..."` 的 view 独立渲染。声明了 layout 时，layout 必须存在且包含 `{{ slot:content }}`，view 正文会原样插到该位置（此时 view 自己的变量已经转义完毕）。
+- view 和 component 不能声明插槽；layout 只能用 `{{ slot:content }}`。
+- component 先继承调用方传入的变量，再应用自己的字面量参数，所以 `{{> card title="Card" }}` 里既能用 `title=Card`，也能用 view 已有的变量。component 可以调用同一程序里声明的其它 component。
+
+区块正文在第一条“只有 `}`”的行结束。解析器会跟踪 CSS/JS 里的花括号，所以多行样式表可以正常写；如果确实要输出一个不配对的 `}`，请把它和文字放在同一行。
+
+### 类与控制器路由
+
+`class:Name { ... }` 只接受两种成员：`field` 和 `route`：
+
+```loyalbp
+class:User {
+    field name sb
+    field age ib
+}
+
+class:HomeController {
+    route get:"/" -> view:"home"
+    route post:"/save" -> view:"home"
+}
+```
+
+| 字段类型 | 生成的 C++ 类型 |
+| --- | --- |
+| `ib` | `int16_t` |
+| `lib` | `int64_t` |
+| `fb` | `float` |
+| `db` | `double` |
+| `sb` | `std::string` |
+| `lsb` | `std::wstring` |
+
+结构体会生成在所有路由函数之前，所以在任意 `code.cpp{}` 里都能直接写 `User user; user.name = "Loyal"; user.age = 19;`。数值字段默认初始化为 0。class 名必须是合法、非保留的 C++ 标识符；字段名不能重复，也不能用保留标识符。
+
+控制器路由会进入同一张路由表：`mount:"/admin"` 下的 `route get:"/" -> view:"home"` 对应 `GET /admin`，`route post:"/save"` 对应 `POST /admin/save`。它不带请求变量，因此固定调用 `loyal_render("view", {})`。方法只允许 `get` 和 `post`；路径会规范化；重复路径、同一路径配两个方法、或与 `.loyal` 已有路由冲突，都会编译报错。
+
+### 在 `code.cpp{}` 里渲染
+
+`loyal_render` 是围绕 `loyal_render_impl` 生成的宏：
+
+```cpp
+loyal_render("home", {
+    {"heading", "Loyal"},
+    {"message", "<b>escaped</b>"},
+    {"raw_html", "<b>raw</b>"}
+});
+```
+
+- view 名必须是编译期可确定的字符串字面量；`static_assert(loyal_view_exists(view))` 会把未知 view 变成 C++ 构建错误（`loyal_render: unknown view`）。
+- 值类型是 `std::string`；数字用 `std::to_string` 转换。
+- 输出写进当前响应流，可以和 `loyal_text`、`loyal_tag`、`loyal_css` 按调用顺序混用。
+- `loyal_render` 不接收请求上下文、Debugger PIN 或 Cookie，只使用你显式构造的数据。
+
+### 诊断
+
+蓝图错误在任何 DLL 生成之前以 `文件:行:列` 报出：
+
+```txt
+blueprints/bad.loyalbp:21:1: duplicate controller route "get /"
+blueprints/bad.loyalbp:8:1: unknown component "missing_component"
+blueprints/bad.loyalbp:11:1: layout "no_content" has no {{ slot:content }}
+blueprints/bad.loyalbp:20:1: blueprint route "/" conflicts with an existing .loyal route
+line 3: blueprint path must not contain '..'
+blueprints/a.loyalbp:1:1: circular blueprint extends/include detected: a.loyalbp -> b.loyalbp -> a.loyalbp
+```
+
+构建会终止且不生成产物。`loyal_render` 传了未知 view 时，检查发生在后一步的 C++ 编译期，因为那是 `static_assert`。
+
+### 示例与边界
+
+`examples\blueprint\` 是独立示例：`app.loyal` 导入 `blueprints\admin.loyalbp`，提供 `/` 与 `/admin`，默认没有 `loyal.debug:on`。
+
+```powershell
+cd .\examples\blueprint
+..\..\include\Loyal.exe build app.loyal
+..\..\include\Loyal.exe run app.loyal
+```
+
+本版本尚未实现：模板循环与条件、`content` 之外的命名插槽、layout 再继承 layout、控制器路由自动绑定请求变量。需要请求逻辑时，写普通 `.loyal` 路由，在其中调用 `loyal_render` 并使用生成的 class。单独修改 `.loyalbp` 不会触发热重载（watcher 只看入口 `.loyal`），保存一次 `.loyal` 或重启进程即可。
+
+安全说明：模板只能插入字符串、调用已声明的 component、填充插槽；不能执行 C++/LMSL/shell，不能读文件，也拿不到 Debugger PIN 或 Cookie。`{{ var }}` 默认转义 HTML，`{{{ raw }}}` 是唯一不转义出口，绝不要喂不可信输入。
 
 ## Loyal Post Command（LPC）
 
@@ -297,9 +463,9 @@ $env:LOYAL_DEVPANEL_BIND = 0.0.0.0   # 只有需要从别的机器看面板时�
 
 ## 架构概览
 
-1. 解析器读取 `.loyal`，提取路由和 UI 声明，`code.cpp{}` 保持原始 C++。
+1. 解析器读取 `.loyal`，提取路由和 UI 声明，`code.cpp{}` 保持原始 C++，并解析所有导入的 `.loyalbp` 蓝图。
 
-2. 转译器生成 `Bin\loyal_temp.cpp`，包含 HTTP 上下文、输出流捕获、沙箱辅助函数和路由函数。
+2. 转译器生成 `Bin\loyal_temp.cpp`，包含 HTTP 上下文、输出流捕获、沙箱辅助函数、蓝图 class 结构体、layout/view/component 函数、`loyal_render` 和路由函数。
 
 3. JIT 调用 `cl.exe` 生成 `Bin\loyal_app_vN.dll`。
 

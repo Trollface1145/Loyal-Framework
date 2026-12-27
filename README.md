@@ -13,6 +13,7 @@ Unlike traditional web frameworks that rely on scripting engines or heavy runtim
 
 - JIT route compilation with thread-safe hot reload (`code.cpp{}` blocks, no restart).
 - Declarative HTML/UI syntax: `tag:`, `text:`, `button`, `input`, `image`, inline `css`, cookies, query/form helpers.
+- LMSL blueprints (`.loyalbp`): layouts, views and components with escaped `{{ var }}` / explicit `{{{ raw }}}`, typed class structs, controller routes and `loyal_render`, all transpiled to plain C++17 (no VM, bytecode or third-party template engine).
 - Built-in process sandbox (OJ judge): `judge_code()` with time limit and output capture.
 - LPC debug console with a per-process Debugger PIN, 5-failure lock and optional remote access.
 - Optional DLL plugin system (ABI 2), plugin quick commands (`_plu`), sample middleware/debugger plugins and the `devpanel` GUI debugger.
@@ -33,6 +34,7 @@ Most modern web frameworks are bloated. They require Node.js environments, massi
 - **JIT Compilation**: Your routes and logic are compiled directly to machine code (DLL) on the fly, bypassing interpretation overhead.
 - **Hot Reload**: Modify your C++ code and refresh your browser. Loyal detects file changes, recompiles the DLL, and hot-swaps it without dropping the server connection.
 - **Native UI Rendering**: Features a declarative UI syntax that transpiles directly into HTML, supporting components like `button`, `input`, `image`, and inline `css`.
+- **Compile-time Blueprints**: `.loyalbp` layouts, views, components and typed classes become ordinary C++17 functions and structs in the same JIT DLL — default HTML escaping, no template runtime.
 - **Built-in Sandbox (OJ Ready)**: Includes a process-level sandbox using `CreateProcess` and `WaitForSingleObject`, capable of enforcing time limits (TLE) and preventing infinite loop crashes.
 - **Optional Native Plugins**: Load your own DLLs (middleware / debugger / backend) with a versioned C ABI, plus a browser-based `devpanel` that shows routes, raw requests, events and a debug console.
 
@@ -42,12 +44,15 @@ Most modern web frameworks are bloated. They require Node.js environments, massi
 - **Network Layer**: Pure WinSock2 API
 - **Concurrency**: Custom Thread Pool (`std::thread`, `std::condition_variable`)
 - **Compiler**: MSVC (via `cl.exe` JIT invocation)
+- **Templates**: compile-time `.loyalbp` to C++17 functions/structs, no runtime template engine
 
 ## Repository layout
 
 ```txt
 include\                 host sources, app.loyal, loyal\plugin_api.hpp + plugin_manager.hpp
+include\loyal_blueprint.hpp  .loyalbp parser, validation and AST
 include\Loyal.exe        built host (ignored by Git)
+examples\blueprint\      standalone .loyalbp demo (app.loyal + blueprints\admin.loyalbp)
 Plugin\                  plugin sources + build_plugins.bat (+ devpanel.dll for convenience)
 Plugin\devpanel\         GUI debugger plugin source
 Bin\                     JIT output (loyal_app_v*.dll), ignored by Git
@@ -95,6 +100,15 @@ Other commands:
 ```powershell
 .\include\Loyal.exe build .\include\app.loyal     # compile routes to Bin\loyal_app_v0.dll only
 .\include\Loyal.exe version
+```
+
+Blueprint demo (does not enable `loyal.debug:on`):
+
+```powershell
+cd .\examples\blueprint
+..\..\include\Loyal.exe run app.loyal
+# http://127.0.0.1:8300/       home view
+# http://127.0.0.1:8300/admin  controller route + mount prefix
 ```
 
 The process must run where `cl.exe` is reachable (see Prerequisites); JIT compilation happens at startup and on every hot reload.
@@ -151,6 +165,158 @@ Rules:
 - button supports `?id:"..."` and `?jump.web.get:"/path"`.
 - Top-level `_plu"command"` runs one plugin quick command at startup (never inside a route or `code.cpp{}`).
 - Top-level `include path form plugin="path\to\plugin.dll"` declares plugins explicitly; with no declaration Loyal auto-scans `Plugin\*.dll`.
+- Top-level `include blueprint="blueprints/admin.loyalbp"` imports a `.loyalbp` blueprint (relative path, `.loyalbp` only, no `..`); see [Blueprints and templates](#blueprints-and-templates-loyalbp).
+
+## Blueprints and templates (`.loyalbp`)
+
+Blueprints are a **compile-time** layer, not a runtime engine. Loyal parses every imported `.loyalbp` together with the entry `.loyal`, emits plain C++17 functions and structs into the same `Bin\loyal_temp.cpp` that already holds your routes, and the JIT compiles that file into the normal native DLL. There is no VM, no bytecode interpreter and no third-party template engine.
+
+### Importing a blueprint
+
+```loyal
+.loyal
+servers:8300
+include blueprint="blueprints/admin.loyalbp"
+```
+
+- Top level only, next to `servers:` / `bind:` / `loyal.debug:`. A declaration inside a route block or `code.cpp{}` is a syntax error.
+- The path is relative to the `.loyal` file, must end in `.loyalbp`, may not be absolute and may not contain `..`; the resolved file must stay inside the directory that holds the entry `.loyal`.
+- Multiple imports load in declaration order. A repeated path is ignored with `[Parser] warning: duplicate include blueprint="..."` (first one wins).
+- Separate blueprints share one namespace: duplicate layout/view/component/class names across them are compile errors. Use `extends blueprint="..."` to override instead of importing two files that redefine the same view.
+- A `.loyal` file with no `include blueprint` generates exactly the same code as before.
+
+### File structure
+
+```loyalbp
+blueprint:admin
+mount:"/admin"
+extends blueprint="base.loyalbp"
+
+layout:main {
+<!doctype html>
+<html><body>{{ slot:content }}</body></html>
+}
+
+view:home extends layout="main" {
+<h1>{{ heading }}</h1>
+<p>{{ message }}</p>
+<div>{{{ raw_html }}}</div>
+{{> card title="Card" body="Body" }}
+}
+
+component:card {
+<div class="card"><h2>{{ title }}</h2><p>{{ body }}</p></div>
+}
+
+class:User {
+    field name sb
+    field age ib
+}
+
+class:HomeController {
+    route get:"/" -> view:"home"
+}
+```
+
+- `blueprint:<name>` is required; names accept `A-Z a-z 0-9 _ -`.
+- `mount:"/prefix"` is optional. Repeated slashes are collapsed; `.` / `..` segments, `?`, `#` and spaces are rejected. It prefixes only controller routes declared in this blueprint (or inherited through `extends`), never existing `.loyal` routes.
+- `extends blueprint="..."` is optional and can nest. The path is relative to the child blueprint and follows the same `.loyalbp` / no-`..` / project-root rules. A child overrides same-name layouts, views, components and classes; overriding a class also drops the parent's controller routes. Circular extends is a compile error that names the chain.
+- Directives accept `;`, `//` and `/* ... */` comments. Template bodies are copied as written, so HTML/CSS/JS comments survive.
+
+### Templates
+
+Inside `layout`, `view` and `component` bodies, only these forms are interpreted:
+
+| syntax | meaning |
+| --- | --- |
+| `{{ name }}` | insert a variable, HTML-escaped (`& < > " '`) |
+| `{{{ name }}}` | insert a variable verbatim; explicit raw, trusted HTML only |
+| `{{ slot:content }}` | layout insertion point for the view body (the only slot in this version) |
+| `{{> card title="Card" }}` | call a component; arguments must be double-quoted literals |
+
+Everything else is copied byte for byte, including CSS, JS, `<script>` and HTML comments. Any other `{{ ... }}` shape (empty, `{{ name + 1 }}`, unclosed, unknown slot name) fails the build with `file:line:column`.
+
+- Interpolation names are identifiers (`A-Z a-z 0-9 _`, not starting with a digit). A missing variable renders as an empty string instead of failing.
+- A view without `extends layout="..."` renders on its own. A view that extends a layout must name an existing layout, and that layout must contain `{{ slot:content }}`; the view body is inserted there verbatim, so its own variables are escaped before insertion.
+- Views and components may not declare slots; layouts may only use `{{ slot:content }}`.
+- Components inherit the caller's variables and then apply their own quoted arguments, so `{{> card title="Card" }}` sees `title=Card` plus everything the view already had. Components may call other components declared in the same program.
+
+Block bodies end at the first line that contains only `}`. Curly braces inside CSS/JS are tracked, so a normal multi-line stylesheet works; keep a literal unbalanced `}` on the same line as its text.
+
+### Classes and controller routes
+
+`class:Name { ... }` accepts two members, `field` and `route`:
+
+```loyalbp
+class:User {
+    field name sb
+    field age ib
+}
+
+class:HomeController {
+    route get:"/" -> view:"home"
+    route post:"/save" -> view:"home"
+}
+```
+
+| field type | generated C++ type |
+| --- | --- |
+| `ib` | `int16_t` |
+| `lib` | `int64_t` |
+| `fb` | `float` |
+| `db` | `double` |
+| `sb` | `std::string` |
+| `lsb` | `std::wstring` |
+
+The struct is emitted before every route function, so `User user; user.name = "Loyal"; user.age = 19;` works in any `code.cpp{}`. Numeric fields are zero-initialized. Class names must be valid, non-reserved C++ identifiers; field names are unique and cannot be reserved identifiers.
+
+A controller route becomes a normal route in the same route table. `route get:"/" -> view:"home"` under `mount:"/admin"` serves `GET /admin`; `route post:"/save"` serves `POST /admin/save`. It carries no request variables, so it always calls `loyal_render("view", {})`. Both `get` and `post` are allowed; paths are normalized; duplicate paths, a path used with two methods, or a path that already exists in the `.loyal` file are compile errors.
+
+### Rendering from `code.cpp{}`
+
+`loyal_render` is a generated macro around `loyal_render_impl`:
+
+```cpp
+loyal_render("home", {
+    {"heading", "Loyal"},
+    {"message", "<b>escaped</b>"},
+    {"raw_html", "<b>raw</b>"}
+});
+```
+
+- The view name must be a string literal known at compile time; `static_assert(loyal_view_exists(view))` turns an unknown view into a C++ build error (`loyal_render: unknown view`).
+- Values are `std::string`; convert numbers with `std::to_string`.
+- Output is written into the current response stream, so it can be mixed with `loyal_text`, `loyal_tag` and `loyal_css` in the order you call them.
+- `loyal_render` does not receive the request context, Debugger PIN or cookies; pass only the data you explicitly build.
+
+### Diagnostics
+
+Blueprint errors are reported as `file:line:column` before any DLL is produced:
+
+```txt
+blueprints/bad.loyalbp:21:1: duplicate controller route "get /"
+blueprints/bad.loyalbp:8:1: unknown component "missing_component"
+blueprints/bad.loyalbp:11:1: layout "no_content" has no {{ slot:content }}
+blueprints/bad.loyalbp:20:1: blueprint route "/" conflicts with an existing .loyal route
+line 3: blueprint path must not contain '..'
+blueprints/a.loyalbp:1:1: circular blueprint extends/include detected: a.loyalbp -> b.loyalbp -> a.loyalbp
+```
+
+The build stops with no artifact. Unknown views passed to `loyal_render` are caught one step later by the C++ compiler, because that check is a `static_assert`.
+
+### Example and limits
+
+`examples\blueprint\` is a standalone demo: `app.loyal` imports `blueprints\admin.loyalbp` and renders `/` and `/admin`, without enabling `loyal.debug:on`.
+
+```powershell
+cd .\examples\blueprint
+..\..\include\Loyal.exe build app.loyal
+..\..\include\Loyal.exe run app.loyal
+```
+
+Not implemented in this version: template loops and conditions, named slots beyond `content`, layout extending another layout, and automatic request-variable binding in controller routes. Put request logic in a normal `.loyal` route, call `loyal_render` there and use the generated classes. Editing a `.loyalbp` alone does not trigger hot reload (the watcher tracks the entry `.loyal`); save the `.loyal` or restart the process.
+
+Security notes: templates can only interpolate strings, call declared components and insert slot content. They cannot execute C++/LMSL/shell, read files, or reach the Debugger PIN or cookies. `{{ var }}` escapes HTML by default; `{{{ raw }}}` is the only way to emit unescaped markup, so never feed it untrusted input.
 
 ## Loyal Post Command (LPC)
 
@@ -299,9 +465,9 @@ Graceful exit: `servers.shutdown` over LPC or a single Ctrl+C stops the accept l
 
 ## Architecture Overview
 
-1. Parser reads .loyal, extracts routes and UI declarations, and keeps `code.cpp{}` as raw C++.
+1. Parser reads `.loyal`, extracts routes and UI declarations, keeps `code.cpp{}` as raw C++, and parses every imported `.loyalbp` blueprint.
 
-2. Transpiler generates `Bin\loyal_temp.cpp` with HTTP context, stream capture, sandbox helpers, and route functions.
+2. Transpiler generates `Bin\loyal_temp.cpp` with HTTP context, stream capture, sandbox helpers, blueprint class structs, layout/view/component functions, `loyal_render`, and route functions.
 
 3. JIT invokes `cl.exe` to produce `Bin\loyal_app_vN.dll`.
 

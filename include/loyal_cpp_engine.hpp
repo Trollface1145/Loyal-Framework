@@ -9,12 +9,48 @@
 #include <filesystem>
 #include <atomic>
 #include <system_error>
+#include <cstdint>
+#include <initializer_list>
+#include <cstdio>
 #include "loyal_types.hpp"
 
 namespace loyal
 {
-    inline bool build_dll(const std::map<std::string, RouteData> &routes, std::string &out_dll_name)
+    inline std::string bp_cpp_escape(const std::string &s)
     {
+        std::string o;
+        for (unsigned char c : s)
+        {
+            switch (c)
+            {
+            case '\\': o += "\\\\"; break;
+            case '"': o += "\\\""; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20)
+                {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\x%02x", c);
+                    o += buf;
+                }
+                else
+                    o += (char)c;
+            }
+        }
+        return o;
+    }
+
+    inline std::string bp_cpp_literal(const std::string &s)
+    {
+        return "\"" + bp_cpp_escape(s) + "\"";
+    }
+
+    inline bool build_dll(const ParseResult &parsed, std::string &out_dll_name)
+    {
+        const std::map<std::string, RouteData> &routes = parsed.routes;
+        const BlueprintProgram &blueprints = parsed.blueprints;
         std::filesystem::create_directory("Bin");
 
         static int build_count = 0;
@@ -38,6 +74,9 @@ namespace loyal
 #include <atomic>
 #include <mutex>
 #include <system_error>
+#include <cstdint>
+#include <initializer_list>
+#include <ostream>
 
 inline std::string loyal_escape(const std::string& s) {
     std::string o;
@@ -360,6 +399,178 @@ std::string judge_code(
     return "Wrong Answer (WA)";
 }
 )LOYAL";
+
+        /* -----------------------------------------------------------------
+         * Blueprint code generation
+         *
+         * Everything below is ordinary C++17 emitted into the same JIT
+         * translation unit as the route functions.  No VM, bytecode or
+         * third-party template engine is involved.
+         * ----------------------------------------------------------------- */
+        if (!blueprints.classes.empty())
+        {
+            out << "\n/* ---- blueprint class structs ---- */\n";
+            for (const auto &cls : blueprints.classes)
+            {
+                out << "struct " << cls.name << " {\n";
+                for (const auto &f : cls.fields)
+                {
+                    out << "    " << f.cpp_type << " " << f.name;
+                    if (f.type == "ib" || f.type == "lib" || f.type == "fb" || f.type == "db")
+                        out << " = 0";
+                    out << ";\n";
+                }
+                out << "};\n\n";
+            }
+        }
+
+        std::map<std::string, int> component_index;
+        std::map<std::string, int> view_index;
+        std::map<std::string, int> layout_index;
+        for (size_t i = 0; i < blueprints.components.size(); ++i)
+            component_index[blueprints.components[i].name] = (int)i;
+        for (size_t i = 0; i < blueprints.views.size(); ++i)
+            view_index[blueprints.views[i].name] = (int)i;
+        for (size_t i = 0; i < blueprints.layouts.size(); ++i)
+            layout_index[blueprints.layouts[i].name] = (int)i;
+
+        if (!blueprints.components.empty() || !blueprints.views.empty() ||
+            !blueprints.layouts.empty())
+        {
+            out << "using loyal_bp_vars = std::map<std::string, std::string>;\n\n";
+
+            auto emit_template = [&](const BlueprintTemplate &tpl)
+            {
+                for (const auto &n : tpl.nodes)
+                {
+                    switch (n.kind)
+                    {
+                    case BlueprintNodeKind::Text:
+                        if (!n.text.empty())
+                            out << "    _o << " << bp_cpp_literal(n.text) << ";\n";
+                        break;
+                    case BlueprintNodeKind::Var:
+                        out << "    _o << loyal_escape(_v.count(" << bp_cpp_literal(n.text)
+                            << ") ? _v.at(" << bp_cpp_literal(n.text)
+                            << ") : std::string());\n";
+                        break;
+                    case BlueprintNodeKind::Raw:
+                        out << "    _o << (_v.count(" << bp_cpp_literal(n.text)
+                            << ") ? _v.at(" << bp_cpp_literal(n.text)
+                            << ") : std::string());\n";
+                        break;
+                    case BlueprintNodeKind::Slot:
+                        out << "    _o << _slot_content;\n";
+                        break;
+                    case BlueprintNodeKind::Component:
+                    {
+                        auto it = component_index.find(n.text);
+                        if (it == component_index.end())
+                            break; /* parser already reported this */
+                        out << "    {\n";
+                        out << "        loyal_bp_vars _cv(_v);\n";
+                        for (const auto &arg : n.args)
+                            out << "        _cv[" << bp_cpp_literal(arg.first) << "] = "
+                                << bp_cpp_literal(arg.second) << ";\n";
+                        out << "        loyal_bp_component_" << it->second << "(_o, _cv);\n";
+                        out << "    }\n";
+                        break;
+                    }
+                    }
+                }
+            };
+
+            /* Component prototypes make mutual/recursive composition legal. */
+            for (size_t i = 0; i < blueprints.components.size(); ++i)
+                out << "inline void loyal_bp_component_" << i
+                    << "(std::ostream& _o, const loyal_bp_vars& _v);\n";
+            if (!blueprints.components.empty())
+                out << "\n";
+
+            for (size_t i = 0; i < blueprints.components.size(); ++i)
+            {
+                out << "inline void loyal_bp_component_" << i
+                    << "(std::ostream& _o, const loyal_bp_vars& _v) {\n";
+                emit_template(blueprints.components[i].body);
+                out << "}\n\n";
+            }
+
+            for (size_t i = 0; i < blueprints.layouts.size(); ++i)
+            {
+                out << "inline void loyal_bp_layout_" << i
+                    << "(std::ostream& _o, const loyal_bp_vars& _v, "
+                    << "const std::string& _slot_content) {\n";
+                emit_template(blueprints.layouts[i].body);
+                out << "}\n\n";
+            }
+
+            for (size_t i = 0; i < blueprints.views.size(); ++i)
+            {
+                out << "inline void loyal_bp_view_" << i
+                    << "(std::ostream& _o, const loyal_bp_vars& _v) {\n";
+                emit_template(blueprints.views[i].body);
+                out << "}\n\n";
+            }
+
+            out << "constexpr bool loyal_bp_streq(const char* _a, const char* _b) {\n";
+            out << "    while (*_a && *_a == *_b) { ++_a; ++_b; }\n";
+            out << "    return *_a == *_b;\n";
+            out << "}\n\n";
+            out << "constexpr bool loyal_view_exists(const char* _n) {\n";
+            if (blueprints.views.empty())
+                out << "    (void)_n; return false;\n";
+            else
+            {
+                out << "    return ";
+                for (size_t i = 0; i < blueprints.views.size(); ++i)
+                {
+                    if (i)
+                        out << " || ";
+                    out << "loyal_bp_streq(_n, "
+                        << bp_cpp_literal(blueprints.views[i].name) << ")";
+                }
+                out << ";\n";
+            }
+            out << "}\n\n";
+
+            out << "inline void loyal_render_impl(const std::string& _view, "
+                   "std::initializer_list<std::pair<std::string, std::string>> _vars) {\n";
+            out << "    loyal_bp_vars _v(_vars.begin(), _vars.end());\n";
+            out << "    std::ostringstream _out;\n";
+            out << "    bool _known = false;\n";
+            for (size_t i = 0; i < blueprints.views.size(); ++i)
+            {
+                const auto &v = blueprints.views[i];
+                out << "    if (_view == " << bp_cpp_literal(v.name) << ") {\n";
+                out << "        _known = true;\n";
+                out << "        std::ostringstream _body;\n";
+                out << "        loyal_bp_view_" << i << "(_body, _v);\n";
+                if (!v.layout.empty())
+                {
+                    auto it = layout_index.find(v.layout);
+                    if (it != layout_index.end())
+                        out << "        loyal_bp_layout_" << it->second
+                            << "(_out, _v, _body.str());\n";
+                    else
+                        out << "        _out << _body.str();\n";
+                }
+                else
+                    out << "        _out << _body.str();\n";
+                out << "    }\n";
+            }
+            out << "    if (!_known) {\n";
+            out << "        std::cout << \"500 Internal Server Error: unknown view\";\n";
+            out << "        return;\n";
+            out << "    }\n";
+            out << "    std::cout << _out.str();\n";
+            out << "}\n\n";
+            out << "#define loyal_render(_view, ...) \\\n";
+            out << "    ([&]() { \\\n";
+            out << "        static_assert(loyal_view_exists(_view), \\\n";
+            out << "            \"loyal_render: unknown view (declare it in an imported .loyalbp)\"); \\\n";
+            out << "        loyal_render_impl(_view, __VA_ARGS__); \\\n";
+            out << "    }())\n\n";
+        }
 
         int index = 0;
         for (const auto &pair : routes)

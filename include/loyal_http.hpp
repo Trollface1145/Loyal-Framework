@@ -595,7 +595,7 @@ namespace loyal
 
         ParseResult initial = preloaded ? *preloaded : parse_loyal_file(entry_file);
         std::string initial_dll;
-        if (!build_dll(initial.routes, initial_dll))
+        if (!build_dll(initial, initial_dll))
         {
             std::cerr << "[Error] Initial JIT build failed." << std::endl;
             closesocket(serverSocket);
@@ -689,6 +689,11 @@ namespace loyal
                     {
                         std::cout << "[Loyal] Syntax error(s) in " << entry_file
                                   << ". Keeping old version." << std::endl;
+                        for (const auto &e : new_parsed.errors)
+                        {
+                            if (e.rfind("line ", 0) != 0)
+                                std::cerr << "[Parser] error: " << e << std::endl;
+                        }
                         last_write_time = new_write_time;
                         if (plugins)
                         {
@@ -696,7 +701,7 @@ namespace loyal
                                                  "hot reload rejected: syntax error(s)");
                         }
                     }
-                    else if (build_dll(new_parsed.routes, new_dll))
+                    else if (build_dll(new_parsed, new_dll))
                     {
                         HMODULE new_h = LoadLibraryA(new_dll.c_str());
                         if (new_h)

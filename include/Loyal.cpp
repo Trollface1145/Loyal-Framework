@@ -163,11 +163,18 @@ int main(int argc, char *argv[])
         {
             std::cerr << "[Error] " << parsed.errors.size() << " syntax error(s) in "
                       << entry_file << ". Aborting." << std::endl;
+            for (const auto &e : parsed.errors)
+            {
+                /* .loyal line errors are already printed by the parser with
+                 * "[Parser] error"; blueprint errors use file:line:column. */
+                if (e.rfind("line ", 0) != 0)
+                    std::cerr << "[Parser] error: " << e << std::endl;
+            }
             return 1;
         }
 
         std::string dll_name;
-        if (!loyal::build_dll(parsed.routes, dll_name))
+        if (!loyal::build_dll(parsed, dll_name))
         {
             std::cerr << "[Error] JIT Compilation Failed\n";
             system("pause");

@@ -9,6 +9,7 @@
 #include <cctype>
 #include <filesystem>
 #include "loyal_types.hpp"
+#include "loyal_blueprint.hpp"
 
 namespace loyal
 {
@@ -456,6 +457,11 @@ namespace loyal
                     add_error(line_no, "include path form plugin is only allowed at top level, "
                                        "not inside code.cpp{}");
                 }
+                if (bp_is_include_line(trim_copy(strip_line_comment(line))))
+                {
+                    add_error(line_no, "include blueprint is only allowed at top level, "
+                                       "not inside code.cpp{}");
+                }
                 if (is_plugin_command_line(trim_copy(strip_line_comment(line))))
                 {
                     add_error(line_no, "plugin quick command (_plu\"...\") is only allowed at top level, "
@@ -542,6 +548,55 @@ namespace loyal
                     continue;
                 }
 
+                // include blueprint="..."：顶层蓝图导入（按声明顺序、去重）
+                if (bp_is_include_line(clean))
+                {
+                    std::string path;
+                    std::string why;
+                    if (!bp_parse_include(clean, path, why))
+                    {
+                        add_error(line_no, why);
+                        continue;
+                    }
+                    std::string key = path;
+                    for (auto &c : key)
+                    {
+                        if (c == '/')
+                            c = '\\';
+                        else
+                            c = (char)std::tolower((unsigned char)c);
+                    }
+                    bool dup = false;
+                    for (const auto &existing : result.blueprint_includes)
+                    {
+                        std::string ekey = existing.path;
+                        for (auto &c : ekey)
+                        {
+                            if (c == '/')
+                                c = '\\';
+                            else
+                                c = (char)std::tolower((unsigned char)c);
+                        }
+                        if (ekey == key)
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (dup)
+                    {
+                        std::cerr << "[Parser] warning: duplicate include blueprint=\"" << path
+                                  << "\" ignored at line " << line_no << std::endl;
+                        continue;
+                    }
+                    BlueprintInclude bi;
+                    bi.path = path;
+                    bi.line = line_no;
+                    bi.column = (int)(clean.find('"') == std::string::npos ? 1 : clean.find('"') + 1);
+                    result.blueprint_includes.push_back(bi);
+                    continue;
+                }
+
                 // include path form plugin="路径"：顶层插件声明（按声明顺序保留、去重）
                 if (is_plugin_include(clean))
                 {
@@ -611,6 +666,13 @@ namespace loyal
             if (is_plugin_include(clean))
             {
                 add_error(line_no, "include path form plugin is only allowed at top level, "
+                                   "not inside a route block");
+                continue;
+            }
+
+            if (bp_is_include_line(clean))
+            {
+                add_error(line_no, "include blueprint is only allowed at top level, "
                                    "not inside a route block");
                 continue;
             }
@@ -834,6 +896,11 @@ namespace loyal
         {
             std::cerr << "[Parser] Unclosed code.cpp{} block." << std::endl;
         }
+
+        /* Parse/validate imported blueprints after the .loyal file is known.
+         * Any diagnostic here aborts the build before a DLL is produced. */
+        if (!result.blueprint_includes.empty())
+            bp_load_program(result, filename);
 
         return result;
     }

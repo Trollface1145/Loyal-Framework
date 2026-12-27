@@ -1,0 +1,77 @@
+blueprint:admin
+mount:"/admin"
+
+// Layout owns the document shell. {{ slot:content }} is the only slot in
+// this version; a views rendered body is inserted there verbatim.
+layout:main {
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<style>
+:root { color-scheme: dark; --bg:#0f172a; --card:#1e293b; --ink:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background:linear-gradient(135deg,#020617,#0f172a 45%,#111827); color:var(--ink); }
+header { padding:28px 32px 18px; border-bottom:1px solid #334155; }
+header h1 { margin:0; font-size:22px; letter-spacing:.04em; }
+header p { margin:8px 0 0; color:var(--muted); font-size:13px; }
+main { max-width:920px; margin:0 auto; padding:32px 24px 56px; }
+footer { max-width:920px; margin:0 auto; padding:20px 24px 40px; color:var(--muted); font-size:12px; border-top:1px solid #1e293b; }
+h1 { margin:0 0 16px; font-size:34px; line-height:1.2; }
+p { line-height:1.7; color:#cbd5e1; }
+.raw { margin:18px 0; padding:16px; border:1px solid #334155; border-radius:12px; background:#111827; }
+.card { margin:20px 0; padding:20px; border:1px solid #334155; border-radius:14px; background:rgba(30,41,59,.72); box-shadow:0 12px 28px rgba(0,0,0,.24); }
+.card h2 { margin:0 0 8px; font-size:18px; color:var(--accent); }
+.card p { margin:0; }
+.badge { display:inline-block; margin-bottom:18px; padding:4px 9px; border-radius:999px; background:#0c4a6e; color:#bae6fd; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+<h1>{{ title }}</h1>
+<p>Loyal Framework blueprint demo</p>
+</header>
+<main>
+{{ slot:content }}
+</main>
+<footer>Rendered by Loyal LMSL blueprint engine. No VM, no third-party template engine.</footer>
+</body>
+</html>
+}
+
+// A normal view. {{ message }} is HTML-escaped by default; the triple-brace
+// interpolation is the explicit raw escape hatch.
+view:home extends layout="main" {
+<span class="badge">Blueprint / View</span>
+<h1>{{ heading }}</h1>
+<p>{{ message }}</p>
+<div class="raw">{{{ raw_html }}}</div>
+{{> card title="Component card" body="This block comes from component:card inside admin.loyalbp." }}
+<p>Model User: {{ user_name }} / age {{ user_age }}</p>
+}
+
+// Controller route target. It has no request variables, so it stays static.
+view:admin extends layout="main" {
+<span class="badge">Controller route</span>
+<h1>Admin area</h1>
+<p>This page was registered by <b>class:HomeController route get:"/" -&gt; view:"admin"</b> and mounted at <b>/admin</b>.</p>
+{{> card title="Route generated" body="The controller route is compiled into the same native DLL as all other routes." }}
+}
+
+component:card {
+<div class="card">
+<h2>{{ title }}</h2>
+<p>{{ body }}</p>
+</div>
+}
+
+class:User {
+    field name sb
+    field age ib
+}
+
+class:HomeController {
+    route get:"/" -> view:"admin"
+}

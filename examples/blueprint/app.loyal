@@ -1,0 +1,23 @@
+.loyal
+servers:8300
+bind:127.0.0.1
+
+// Blueprint import is top-level only and relative to this .loyal file.
+include blueprint="blueprints/admin.loyalbp"
+
+web get:"/"
+    code.cpp {
+        User user;
+        user.name = "Loyal";
+        user.age = 19;
+
+        loyal_render("home", {
+            {"title", "Loyal Blueprint"},
+            {"heading", "Hello from a .loyalbp blueprint"},
+            {"message", "<b>this is escaped by default</b>"},
+            {"raw_html", "<b>this is explicit raw output</b>"},
+            {"user_name", user.name},
+            {"user_age", std::to_string(user.age)}
+        });
+    }
+end.get

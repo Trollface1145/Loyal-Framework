@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <fstream>
 #include <string>
 #include <map>
@@ -310,6 +310,14 @@ namespace loyal
                         size_t num_end = clean.find_first_not_of("0123456789", num_start);
                         result.server_port = std::stoi(clean.substr(num_start, num_end - num_start));
                     }
+                    continue;
+                }
+
+                if (clean.rfind("bind:", 0) == 0)
+                {
+                    std::string v = trim_copy(clean.substr(5));
+                    if (!v.empty())
+                        result.bind_addr = v;
                     continue;
                 }
 

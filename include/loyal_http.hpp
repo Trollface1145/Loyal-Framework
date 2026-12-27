@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -69,7 +69,7 @@ namespace loyal
                 dst += ' ';
             else if (src[i] == '%' && i + 2 < src.length())
             {
-                int val;
+                int val = 0;
                 std::istringstream is(src.substr(i + 1, 2));
                 if (is >> std::hex >> val)
                 {
@@ -385,21 +385,18 @@ namespace loyal
                 out_res.body = val;
                 return true;
             }
-
             if (key == "jump")
             {
                 out_res.status = 302;
                 out_res.redirect_url = val;
                 return true;
             }
-
             if (key == "status")
             {
                 out_res.status = std::stoi(val);
                 out_res.body = "LPC: status set";
                 return true;
             }
-
             if (key == "ban")
             {
                 std::lock_guard<std::mutex> lock(g_ban_mutex);
@@ -408,7 +405,6 @@ namespace loyal
                 out_res.body = "LPC: banned " + val;
                 return true;
             }
-
             if (key == "unban")
             {
                 std::lock_guard<std::mutex> lock(g_ban_mutex);
@@ -417,7 +413,6 @@ namespace loyal
                 out_res.body = "LPC: unbanned " + val;
                 return true;
             }
-
             if (key == "kick")
             {
                 std::lock_guard<std::mutex> lock(g_ban_mutex);
@@ -426,7 +421,6 @@ namespace loyal
                 out_res.body = "LPC: kicked " + val;
                 return true;
             }
-
             if (key == "exc" || key == "system")
             {
                 out_res.status = 200;
@@ -440,28 +434,47 @@ namespace loyal
         return true;
     }
 
-    inline void start_server(int port, bool activity, const std::string &entry_file)
+    inline void start_server(
+        int port,
+        bool activity,
+        const std::string &entry_file,
+        const std::string &bind_addr)
     {
         WSADATA wsaData;
         WSAStartup(MAKEWORD(2, 2), &wsaData);
 
         SOCKET serverSocket = socket(AF_INET, SOCK_STREAM, 0);
+        if (serverSocket == INVALID_SOCKET)
+        {
+            std::cerr << "[Error] socket() failed" << std::endl;
+            WSACleanup();
+            return;
+        }
+
         int opt = 1;
         setsockopt(serverSocket, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
 
         sockaddr_in serverAddr{};
         serverAddr.sin_family = AF_INET;
-        serverAddr.sin_addr.s_addr = INADDR_ANY;
         serverAddr.sin_port = htons(port);
+
+        if (inet_pton(AF_INET, bind_addr.c_str(), &serverAddr.sin_addr) != 1)
+        {
+            std::cerr << "[Error] Invalid bind address: " << bind_addr << std::endl;
+            closesocket(serverSocket);
+            WSACleanup();
+            return;
+        }
 
         if (bind(serverSocket, (sockaddr *)&serverAddr, sizeof(serverAddr)) == SOCKET_ERROR)
         {
-            std::cerr << "[Error] Bind failed on port " << port << std::endl;
+            std::cerr << "[Error] Bind failed on " << bind_addr << ":" << port << std::endl;
+            closesocket(serverSocket);
+            WSACleanup();
             return;
         }
 
         listen(serverSocket, SOMAXCONN);
-
         std::filesystem::create_directory("public");
 
         ParseResult initial = parse_loyal_file(entry_file);
@@ -502,9 +515,9 @@ namespace loyal
 
         std::string lpc_pin = generate_pin();
 
-        ThreadPool pool(8);
+        ThreadPool pool(4);
 
-        std::cout << "[Loyal] Server is listening on port " << port << "..." << std::endl;
+        std::cout << "[Loyal] Server is listening on " << bind_addr << ":" << port << "..." << std::endl;
         if (initial.debug_mode)
         {
             std::cout << "[LPC] Debugger PIN: " << lpc_pin << std::endl;

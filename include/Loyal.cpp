@@ -1,4 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
+﻿#define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
 #include <iostream>
@@ -16,13 +16,13 @@ void print_usage()
     std::cout << "  Loyal Version: 1.8.014 Build 00 261216 Alpha\n";
     std::cout << "====================================\n";
     std::cout << "Usage:\n";
-    std::cout << "  loyal run <app.loyal> [port:1234]\n";
+    std::cout << "  loyal run <app.loyal> [port:1234] [--host 0.0.0.0]\n";
     std::cout << "  loyal build <app.loyal>\n";
     std::cout << "  loyal package <app.loyal> [-o <dir>]\n";
     std::cout << "  loyal version\n";
     std::cout << "====================================\n";
 }
-
+using loyal::ParseResult;
 int main(int argc, char *argv[])
 {
     SetConsoleOutputCP(CP_UTF8);
@@ -129,7 +129,7 @@ int main(int argc, char *argv[])
         if (entry_file.find(".loyal") == std::string::npos)
             entry_file += ".loyal";
 
-        loyal::ParseResult parsed = loyal::parse_loyal_file(entry_file);
+        ParseResult parsed = loyal::parse_loyal_file(entry_file);
         if (!parsed.file_found)
         {
             std::cerr << "[Error] Cannot find " << entry_file << "\n";
@@ -152,12 +152,18 @@ int main(int argc, char *argv[])
         }
 
         int final_port = (parsed.server_port != -1) ? parsed.server_port : 8000;
-        if (argc >= 4)
+        std::string bind_addr = parsed.bind_addr;
+
+        for (int i = 3; i < argc; ++i)
         {
-            std::string port_arg = argv[3];
-            if (port_arg.rfind("port:", 0) == 0)
+            std::string arg = argv[i];
+            if (arg.rfind("port:", 0) == 0)
             {
-                final_port = std::stoi(port_arg.substr(5));
+                final_port = std::stoi(arg.substr(5));
+            }
+            else if (arg == "--host" && i + 1 < argc)
+            {
+                bind_addr = argv[++i];
             }
         }
 
@@ -172,7 +178,8 @@ int main(int argc, char *argv[])
         SetConsoleTextAttribute(hCon, FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
 
         std::cout << "Loyal Version: 1.8.014 Build 00 261216 Alpha" << std::endl;
-        std::cout << "URL: http://localhost:" << final_port << std::endl;
+        std::cout << "Bind: " << bind_addr << ":" << final_port << std::endl;
+        std::cout << "URL: http://" << bind_addr << ":" << final_port << std::endl;
         std::cout << "Press CTRL+C to quit" << std::endl;
         std::cout << "Running..." << std::endl;
         std::cout << "Debug Numbers: 200 OK" << std::endl;
@@ -182,7 +189,7 @@ int main(int argc, char *argv[])
         loyal::g_shutdown_flag = false;
         loyal::g_reboot_flag = false;
 
-        loyal::start_server(final_port, true, entry_file);
+        loyal::start_server(final_port, true, entry_file, bind_addr);
 
         if (loyal::g_reboot_flag.load())
         {

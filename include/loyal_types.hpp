@@ -17,6 +17,7 @@ namespace loyal
         int server_port = -1;
         bool file_found = false;
         bool debug_mode = false;
+        std::string bind_addr = "127.0.0.1";
     };
 
     struct RouteResult
